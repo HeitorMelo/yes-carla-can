@@ -13,7 +13,11 @@ reserved-bit receive and local ACK discrepancies. Step 1 of that review is now
 complete: all readers accept either r0 value, transmitter ACK decisions use its
 local sample, and the fixture triggers a real stuffing error. Independent
 reference vectors and both local/shared ACK disagreement cases verify the
-corrections. The review's wider architecture changes remain future work.
+corrections. Review step 2 is also complete: reusable `CanNode` owns each
+transmit stream/cursor and protocol activity; the adapter retains queues and
+scheduling. Its 23 scenarios and core ownership checks pass with matching event
+traces. Review steps 3–6 remain future work; these are separate from the original
+roadmap stage numbers.
 
 The vehicle model has Powertrain, Chassis, ADAS and Body application roles plus
 an actuator gateway on one ideal Classical CAN bus. These are project roles,
@@ -28,7 +32,7 @@ Vehicle inputs / CARLA state
              |
     per-ECU FIFO heads / retries
              |
- controller + receiver + error recovery (one instance per ECU)
+ CanNode: own TX cursor + receiver + counters + error recovery (per ECU)
              | drive                    ^ sample
              +---- shared bus resolver -+
              |
@@ -97,7 +101,9 @@ bit 17 to dominant. The normal wire remains recessive at that bit.
 
 The core checks include frozen r0=0/r0=1 frames with independently computed
 CRCs, stale-CRC rejection, passive header classification and local ACK
-classification. They also exercise six-bit active flags, passive equal-polarity counting,
+classification. Node ownership checks cover independent transmit cursors,
+arbitration-to-reception without decoder reset, one-shot overrides, local recovery,
+detachment and bus-off isolation. They also exercise six-bit active flags, passive equal-polarity counting,
 eight delimiter bits, three intermission bits, bounded overlap, the passive ACK
 counter exception and its dominant context, CRC ACK suppression and signaling
 timing, wired-bus order independence, and explicit unsupported recovery inputs.

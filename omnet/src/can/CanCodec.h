@@ -1,5 +1,6 @@
 #pragma once
 
+#include "BitRun.h"
 #include "CanFrame.h"
 #include <cstddef>
 #include <cstdint>
@@ -7,7 +8,18 @@
 
 namespace canlab {
 
-enum class Field { SOF, Arbitration, Control, Data, CRC, CRC_Delimiter, ACK, ACK_Delimiter, EOF_Field, Intermission };
+enum class Field {
+    SOF,
+    Arbitration,
+    Control,
+    Data,
+    CRC,
+    CRC_Delimiter,
+    ACK,
+    ACK_Delimiter,
+    EOF_Field,
+    Intermission
+};
 
 struct Bit {
     // CAN dominant is logical zero; recessive is logical one.
@@ -26,7 +38,16 @@ struct WireFrame {
     std::size_t crc_end = 0; // exclusive
 };
 
-enum class DecodeStatus { NeedMore, Valid, StuffError, CRCError, FormError, AckError, Truncated, ExtraBits };
+enum class DecodeStatus {
+    NeedMore,
+    Valid,
+    StuffError,
+    CRCError,
+    FormError,
+    AckError,
+    Truncated,
+    ExtraBits
+};
 
 enum class ReceiveEvent { None, AckEligible, ErrorDetected, FrameComplete };
 enum class AckCheck { RequireDominant, Skip };
@@ -54,31 +75,35 @@ class CanReceiver {
 public:
     ReceiveSampleResult sample(bool busDominant, std::int64_t timeNs);
     void reset();
-    bool ackEligible() const { return ackEligible_ && !failed_; }
-    bool failed() const { return failed_; }
-    bool complete() const { return complete_; }
+    bool ackEligible() const { return ackEligible_ && !failed(); }
+    bool failed() const { return phase_ == Phase::Failed; }
+    bool complete() const { return phase_ == Phase::Complete; }
 
 private:
-    enum class Phase { Idle, RawFrame, CRC_Delimiter, ACK, ACK_Delimiter, EOF_Field, Complete, Failed };
+    enum class Phase {
+        Idle,
+        RawFrame,
+        CRC_Delimiter,
+        ACK,
+        ACK_Delimiter,
+        EOF_Field,
+        Complete,
+        Failed
+    };
     ReceiveSampleResult result(ReceiveEvent event, DecodeStatus status, std::size_t wireIndex,
                                std::int64_t timeNs) const;
     ReceiveSampleResult fail(DecodeStatus status, std::size_t wireIndex, std::int64_t timeNs);
     ReceiveSampleResult finishRaw(std::size_t wireIndex, std::int64_t timeNs);
-    CanFrame decodeFrame() const;
 
     Phase phase_ = Phase::Idle;
     std::vector<bool> logicalBits_;
     std::size_t frameWireIndex_ = 0;
     std::size_t protectedLength_ = 19;
     std::size_t expectedCrcBits_ = 34;
-    unsigned runLength_ = 0;
-    bool previousLogical_ = false;
-    bool expectsStuff_ = false;
+    BitRun bitRun_;
     unsigned eofBitsRemaining_ = 0;
     bool ackEligible_ = false;
     bool crcError_ = false;
-    bool failed_ = false;
-    bool complete_ = false;
 };
 
 class CanCodec {

@@ -14,8 +14,7 @@ namespace {
 constexpr uint16_t BRAKE_CAN_ID = 0x601;
 }
 
-void ActuatorGateway::initialize()
-{
+void ActuatorGateway::initialize() {
     freshnessTimeout = SimTime(par("freshnessTimeout"));
     if (freshnessTimeout <= SIMTIME_ZERO)
         throw cRuntimeError("freshnessTimeout must be positive");
@@ -27,15 +26,14 @@ void ActuatorGateway::initialize()
     freshnessTimer = new cMessage("brakeFreshnessTimeout");
 }
 
-void ActuatorGateway::handleMessage(cMessage *message)
-{
+void ActuatorGateway::handleMessage(cMessage* message) {
     if (message == freshnessTimer) {
         const auto age = simTime() - lastBrakeDelivery;
         writeFreshness("stale", age);
         return;
     }
 
-    auto *event = check_and_cast<CanEvent *>(message);
+    auto* event = check_and_cast<CanEvent*>(message);
     if (std::string(event->getEventType()) != "rx_delivery")
         throw cRuntimeError("ActuatorGateway accepts only validated bus deliveries");
 
@@ -52,15 +50,13 @@ void ActuatorGateway::handleMessage(cMessage *message)
     delete event;
 }
 
-void ActuatorGateway::writeFreshness(const char *state, simtime_t age)
-{
-    freshness << "{\"time_ns\":" << simTime().inUnit(SIMTIME_NS)
-              << ",\"state\":\"" << state << "\",\"can_id\":" << BRAKE_CAN_ID
-              << ",\"age_ns\":" << age.inUnit(SIMTIME_NS) << "}\n";
+void ActuatorGateway::writeFreshness(const char* state, simtime_t age) {
+    freshness << "{\"time_ns\":" << simTime().inUnit(SIMTIME_NS) << ",\"state\":\"" << state
+              << "\",\"can_id\":" << BRAKE_CAN_ID << ",\"age_ns\":" << age.inUnit(SIMTIME_NS)
+              << "}\n";
 }
 
-void ActuatorGateway::finish()
-{
+void ActuatorGateway::finish() {
     cancelAndDelete(freshnessTimer);
     freshnessTimer = nullptr;
     freshness.close();

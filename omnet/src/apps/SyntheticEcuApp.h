@@ -1,8 +1,9 @@
 #ifndef CANLAB_SYNTHETICECUAPP_H
 #define CANLAB_SYNTHETICECUAPP_H
 
-#include <omnetpp.h>
+#include "../can/CanFrame.h"
 #include <cstdint>
+#include <omnetpp.h>
 #include <string>
 #include <vector>
 
@@ -12,26 +13,24 @@ namespace canlab {
 // is `id,period_ns,phase_ns,dlc,payload_hex`; period 0 is a one-shot event.
 // Queueing and wire/controller behavior belong to the connected CAN module.
 class SyntheticEcuApp : public omnetpp::cSimpleModule {
-  private:
+private:
     struct FrameSpec {
-        uint16_t id;
+        CanFrame frame;
         int64_t periodNs;
         int64_t phaseNs;
-        uint8_t dlc;
-        uint8_t data[8];
         uint64_t sequence = 0;
     };
 
     std::string ecuName;
     std::vector<FrameSpec> frames;
-    std::vector<omnetpp::cMessage *> releaseTimers;
+    std::vector<omnetpp::cMessage*> releaseTimers;
 
-    void parseFrameSpecs(const char *specs);
+    void parseFrameSpecs(const char* specs);
     void releaseFrame(FrameSpec& spec);
 
-  protected:
+protected:
     void initialize() override;
-    void handleMessage(omnetpp::cMessage *message) override;
+    void handleMessage(omnetpp::cMessage* message) override;
     void finish() override;
 };
 

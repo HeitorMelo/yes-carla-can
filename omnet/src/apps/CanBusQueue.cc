@@ -1,9 +1,9 @@
 #include "CanBusModule.h"
-#include "CanEvent_m.h"
+#include "CanMessages.h"
 
 #include <algorithm>
+#include <memory>
 #include <set>
-#include <climits>
 #include <string>
 
 using namespace omnetpp;
@@ -13,14 +13,15 @@ namespace canlab {
 void CanBusModule::validateSameIdContenders() const {
     for (size_t i = 0; i < contenders.size(); ++i) {
         for (size_t j = i + 1; j < contenders.size(); ++j) {
-            const auto& first = contenders[i].pending;
-            const auto& second = contenders[j].pending;
+            const auto& first = contenders[i];
+            const auto& second = contenders[j];
             if (first.frame.id != second.frame.id)
                 continue;
 
-            bool identical = first.frame.dlc == second.frame.dlc;
-            for (size_t byte = 0; identical && byte < first.frame.dlc; ++byte)
-                identical = first.frame.data[byte] == second.frame.data[byte];
+            const bool identical =
+                first.frame.dlc == second.frame.dlc &&
+                std::equal(first.frame.data.begin(), first.frame.data.begin() + first.frame.dlc,
+                           second.frame.data.begin());
             if (identical)
                 continue;
 
@@ -32,12 +33,14 @@ void CanBusModule::validateSameIdContenders() const {
 }
 
 void CanBusModule::requeueHead(const PendingFrame& frame) {
-    const auto nextForEcu = std::find_if(queue.begin(), queue.end(),
-                                         [&](const PendingFrame& queued) { return queued.ecu == frame.ecu; });
+    const auto nextForEcu =
+        std::find_if(queue.begin(), queue.end(),
+                     [&](const PendingFrame& queued) { return queued.ecu == frame.ecu; });
     queue.insert(nextForEcu, frame);
 }
 
-void CanBusModule::acceptRequest(CanEvent* request) {
+void CanBusModule::acceptRequest(CanEvent* message) {
+    std::unique_ptr<CanEvent> request(message);
     if (std::string(request->getEventType()) != "tx_request")
         throw cRuntimeError("bus txIn accepts only tx_request messages");
     PendingFrame pending;
@@ -45,47 +48,35 @@ void CanBusModule::acceptRequest(CanEvent* request) {
     pending.uid = request->getFrameUid();
     if (!nodes.count(pending.ecu) || request->getCanId() < 0 || request->getCanId() > 0x7ff ||
         request->getDlc() < 0 || request->getDlc() > 8) {
-        delete request;
         throw cRuntimeError("CAN request has unknown ECU or invalid standard ID/DLC");
     }
-    pending.frame.id = static_cast<uint16_t>(request->getCanId());
-    pending.frame.dlc = static_cast<uint8_t>(request->getDlc());
-    for (int i = 0; i < 8; ++i)
-        pending.frame.data[i] = request->getData(i);
-    try {
-        pending.frame.validate();
-    } catch (const std::exception& error) {
-        delete request;
-        throw cRuntimeError("invalid CAN request: %s", error.what());
-    }
+    pending.frame = eventFrame(*request);
     auto& txController = controller(pending.ecu);
     if (!txController.mayTransmit()) {
-        writeTrace("tx_blocked_bus_off", "controller_bus_off", -1, "", txController.tec(), txController.rec(),
-                   &pending);
-        delete request;
+        writeTrace("tx_blocked_bus_off", "controller_bus_off", -1, "", txController.tec(),
+                   txController.rec(), &pending);
         return;
     }
-    const auto activeCount = std::count_if(contenders.begin(), contenders.end(),
-        [&](const Contender& contender) { return !nodes.at(contender.pending.ecu).errorDetected; });
+    const auto activeCount =
+        std::count_if(contenders.begin(), contenders.end(), [&](const PendingFrame& contender) {
+            return !nodes.at(contender.ecu).can.hasError();
+        });
     if (queue.size() + activeCount >= maxQueueDepth) {
         writeTrace("tx_queue_reject", "queue_full_drop_newest", -1, "", txController.tec(),
                    txController.rec(), &pending);
-        delete request;
         return;
     }
     queue.push_back(pending);
-    writeTrace("tx_queue_admit", "accepted", -1, "", txController.tec(), txController.rec(), &pending);
-    delete request;
+    writeTrace("tx_queue_admit", "accepted", -1, "", txController.tec(), txController.rec(),
+               &pending);
     const auto collectAt = simTime() + SimTime(1, SIMTIME_NS);
     if (!busy && event->isScheduled() && event->getKind() == StartBus &&
         event->getArrivalTime() > collectAt)
         cancelEvent(event); // New eligible traffic need not wait for another ECU's suspension.
     if (!busy && !event->isScheduled()) {
-        event->setKind(StartBus);
         // A one-nanosecond collection window makes simultaneous releases
         // deterministic before arbitration priority is selected.
-        event->setSchedulingPriority(SHRT_MAX - 1);
-        scheduleAt(collectAt, event);
+        scheduleBusStart(collectAt);
     }
 }
 
@@ -111,7 +102,7 @@ void CanBusModule::beginAttempt() {
             continue;
         }
         const auto& node = nodes.at(it->ecu);
-        if (node.recovery.active()) {
+        if (node.can.recovering()) {
             ++it;
             continue;
         }
@@ -131,14 +122,7 @@ void CanBusModule::beginAttempt() {
             continue;
         }
         ++pending.attempt;
-        Contender contender;
-        contender.pending = pending;
-        try {
-            contender.wire = CanCodec::serialize(pending.frame);
-        } catch (const std::exception& error) {
-            throw cRuntimeError("frame serialization failed: %s", error.what());
-        }
-        contenders.push_back(std::move(contender));
+        contenders.push_back(std::move(pending));
     }
     if (contenders.empty()) {
         if (!queue.empty()) {
@@ -146,10 +130,8 @@ void CanBusModule::beginAttempt() {
                 event->setKind(IdleRecovery);
                 scheduleAt(simTime() + SimTime(1, SIMTIME_NS), event);
             } else {
-                event->setKind(StartBus);
-                event->setSchedulingPriority(SHRT_MAX - 1);
-                scheduleAt(earliestEligible > simTime() ? earliestEligible : simTime() + SimTime(1, SIMTIME_NS),
-                           event);
+                scheduleBusStart(earliestEligible > simTime() ? earliestEligible
+                                                              : simTime() + SimTime(1, SIMTIME_NS));
             }
         }
         return;
@@ -159,28 +141,28 @@ void CanBusModule::beginAttempt() {
     // Reject conflicting frames instead of choosing a sender by queue order.
     validateSameIdContenders();
 
-    active = contenders.front().pending;
-    wire = contenders.front().wire;
+    active = contenders.front();
     sampledBusBits.clear();
-    bitIndex = 0;
     busy = true;
     failed = false;
     deliveredFrame = false;
     attackDominant = false;
     // Only a new SOF admits recovered receivers. A node recovering during an
     // earlier frame stays detached from that frame, even after recovery ends.
-    for (const auto& ecu : nodeNames) {
-        auto& node = nodes.at(ecu);
-        if (!node.recovery.active()) {
-            node.receiver.reset();
-            node.errorDetected = false;
-            node.errorAsTransmitter = false;
+    for (const auto& ecu : nodeNames)
+        nodes.at(ecu).can.beginFrame();
+
+    recoveryBitLimit = 0;
+    for (const auto& pending : contenders) {
+        auto& node = nodes.at(pending.ecu).can;
+        try {
+            node.startTransmit(pending.frame);
+        } catch (const std::exception& error) {
+            throw cRuntimeError("frame serialization failed: %s", error.what());
         }
-    }
-    for (const auto& contender : contenders) {
-        const auto& txController = controller(contender.pending.ecu);
-        writeTrace("tx_attempt", "wire_start", -1, "", txController.tec(), txController.rec(),
-                   &contender.pending);
+        recoveryBitLimit = std::max(recoveryBitLimit, node.transmitLength() + 64);
+        const auto& ctl = node.controller();
+        writeTrace("tx_attempt", "wire_start", -1, "", ctl.tec(), ctl.rec(), &pending);
     }
     beginBit();
 }

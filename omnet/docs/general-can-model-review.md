@@ -5,8 +5,8 @@
 Review date: 2026-11-28. This review follows the bus and controller responsibilities
 rather than a catalogue of experiment categories. It covers the CAN core,
 OMNeT++ coordinator, experiment inputs, observation, verification and CARLA
-boundary. It proposes the next architecture; it does not implement it or
-expand the completed Stage 1–2 profile silently.
+boundary. Review steps 1–2 are now implemented below. The remaining architecture changes
+are proposals and do not expand the selected Stage 1–2 protocol profile.
 
 The present model is an ideal digital medium plus a bounded controller profile.
 `CanBus::resolve` combines dominant/recessive drives. It does not model voltage,
@@ -52,22 +52,22 @@ audit run is in ignored `results/can-general-review`.
 
 The original audit probes used unmodified production source and excluded the
 ZeroMQ bridge. The authorized step 1 follow-up now corrects these two findings
-and passes 23 standalone scenarios plus core reference checks. The remaining
-architecture changes below are still proposals.
+and passes 23 standalone scenarios plus core reference checks. Review step 2
+below also introduces reusable node ownership. Steps 3–6 remain proposals.
 
 ## Architectural limitations
 
 | Priority | Current implementation | General limitation | Change to make |
 |---|---|---|---|
-| First | `CanBusModule.h` stores global `wire`, `bitIndex`, `active`, `failed` and `deliveredFrame`; `resolveBit` takes field labels from `contenders.front()`. | One transmitter's precomputed frame supplies shared protocol phase and frame end. Nodes cannot progress independently when interpretations diverge. | Give each node its own transmit cursor, receive phase, completion and retry state. Keep valid-frame serialization as a helper, not the bus's clock or truth about received content. |
+| Step 3 | Each `CanNode` now owns its transmit wire/cursor and protocol activity. `resolveBit` still takes shared phase labels and completion from one contender; `active`, `failed` and `deliveredFrame` remain coordinator bookkeeping. | Divergent node interpretations cannot yet proceed through a common loop. | Retain node ownership and move shared-phase/completion decisions into local protocol transitions. Keep serialization as a transmitter helper. |
 | First | Normal reception, shared error processing and idle recovery use separate event paths. `sampleErrorBit` assumes one original transmitter and requires every eligible node to have detected an error before finishing. | Global execution modes constrain which combinations of local states can coexist. | Use one drive/resolve/sample/commit loop in all bus conditions. Each node chooses its drive and handles its own observed sample. |
-| First | `validateSameIdContenders` rejects differing same-ID frames before their bits reach the bus. | A protocol interaction is rejected using application metadata. Different bitstream lengths also cannot safely share the present global cursor. | Let independently advancing transmitters interact through their actual drives. Controllers determine arbitration loss, bit mismatch and resulting signaling. |
+| First | `validateSameIdContenders` rejects differing same-ID frames before their bits reach the bus. | A protocol interaction is rejected using application metadata. Different bitstream lengths still cannot safely share the coordinator's common phase and completion paths. | Let independently advancing transmitters interact through their actual drives. Controllers determine arbitration loss, bit mismatch and resulting signaling. |
 | First | `beginAttempt` resets eligible receivers; normal bit scheduling ends at the serialized frame length. | Frame starts, idle eligibility and resynchronization depend partly on coordinator knowledge. | Nodes recognize SOF and bus availability from their protocol states and samples; the coordinator only schedules time and external releases. |
 | Next | `CanErrorRecovery` stops on delimiter/intermission violations and extended overlap. `beginNodeError` refuses another error while recovery is latched. | Further protocol error events terminate the simulation rather than being represented as transitions. | Add the selected standard recovery, overload and confinement transitions with explicit observed counter context. Retain failure for truly unmodeled capabilities and invalid configuration. |
 | Next | Both receivers and transmitters complete on the seventh EOF sample; delivery is checked against a globally decoded frame. | Receiver acceptance, transmitter success and subsequent retry cannot always differ. | Make those separate node events. A later transmitter failure must not retract an already recorded receiver acceptance. Keep batch decoding for offline checks. |
 | Next | Frame requests must pass `CanFrame::validate`; bit inputs and local observation overrides are restricted to normal-frame windows. | Inputs cannot describe general digital activity outside the serializer's accepted frames or during recovery. | Keep validated application frame requests, and add a separate bounded digital driver interface usable during normal traffic, errors and idle. The protocol controller applies CAN rules; the bus input mechanism does not silently normalize supplied streams. |
-| Next | Local observation override is stored inside `Node`; shared wire and local observation handling differ across paths. | The distinction between a bus drive and a local receive fault is not uniform. | Add a small digital port boundary: intended drive -> shared resolution -> optional local observation transformation -> controller sample. Default is the same ideal sample for all nodes. |
-| Next | `CanReceiver` and batch decoding separately hard-code format and acceptance rules. | Rules can diverge; arbitrary strictness can be mistaken for general controller behavior. | Correct the baseline rules first. Share format definitions where useful and check both decoders with independent vectors. Add controller-specific policies only for documented differences. |
+| Next | `CanNode` now owns and consumes local overrides in its shared frame-sampling method; recovery sampling still receives the common bus value. | The distinction between a bus drive and a local receive fault is not uniform. | Add a small digital port boundary: intended drive -> shared resolution -> optional local observation transformation -> controller sample. Default is the same ideal sample for all nodes. |
+| Next | `CanReceiver` and batch decoding now share `CanFormat` field/CRC helpers and `BitRun` bookkeeping; acceptance and signaling phases remain separate. | Phase-specific behavior can still diverge. | Keep independent vectors for both paths; add controller policies only for documented differences. |
 | Next | The passive observer receives normal frame samples, not every error/idle interval. Trace payloads and identities default to one active transmission record. | Signal history and node conclusions are incomplete or tied to a single source frame. | Emit bus observations independently of frame metadata, then separate per-node observations, detection, accepted content and transmit outcomes. Preserve source UIDs only as simulator bookkeeping. |
 | Later integration | `CosimBridge` returns ID/payload only; Python stamps delivery with the harvest window and rounds periodic release to step boundaries. | Vehicle applications cannot yet use precise network delivery timing. | Carry original network timestamps and preserve release/boundary semantics when completing the CARLA integration. |
 
@@ -123,9 +123,11 @@ compressed when that preserves every node's state and timestamps.
 
 1. **Complete:** correct reserved-bit receive behavior and local ACK decisions,
    replace the strict-r0 fixture trigger, and establish reference-based vectors.
-2. Introduce a node controller object with its own transmit cursor and protocol
-   activity. Retain existing codec, counter operations, queue policy and recovery
-   primitives. Verify ordinary traffic equivalence.
+2. **Complete:** introduce `CanNode` with its own transmit stream/cursor,
+   receive parser, activity, confinement counters, sample override and recovery.
+   Retain existing codec, queue policy and recovery primitives. The coordinator
+   no longer owns a transmit `WireFrame` or cursor. Standalone traces match the
+   previous implementation; node-ownership checks cover independent progress.
 3. Replace the normal/error/idle split with one coordinator loop. Make ACK,
    error drive, bus availability and completion decisions local. Support
    independent concurrent transmit streams and distinct EOF outcomes.
@@ -140,6 +142,73 @@ Steps 2–4 reorganize and complete the remaining protocol work represented by
 Stages 3–4; they should replace category-specific patches. Continuous trace
 coverage still relates to Stage 5, and CARLA agreement to Stage 6. This review
 is a proposed direction, not an assertion that those stages have been delivered.
+
+## Step 2 implementation and readability follow-up
+
+`src/can/CanNode.h` and `.cc` contain the reusable node. The adapter keeps
+application frame metadata, queues, retry ordering and OMNeT++ timestamps.
+Activity is idle, receiving, transmitting, recovering or detached; confinement
+remains a separate active/passive/bus-off state. Recovery completion detaches
+only that node until the next admitted SOF. Arbitration loss preserves receive
+progress. Node sampling consumes its own override and advances its own cursor.
+
+After extraction, the adapter was simplified: one sampling method serves frame
+and error paths; ACK eligibility and recovery context live in the node; repeated
+format guards and admission scheduling share helpers. Contenders now contain
+only pending-frame metadata. Message ownership uses scope guards, and redundant
+request validation was removed after checking the original integer ID/DLC ranges.
+
+Verification uses the existing 23 standalone scenarios plus focused core checks.
+All 22 event trace files match the pre-change traces, including timestamps,
+counters, payloads, frame identities and attempts (independent row order ignored).
+The invalid-configuration scenario produces no event trace. New core checks
+exercise independent cursors, one-shot local samples, arbitration-to-reception,
+local error/recovery, detachment and bus-off isolation. The core also compiles
+with standard C++17 without OMNeT++ headers. CARLA execution is outside this check.
+
+This completes review step 2. It does not complete roadmap Stages 3–6 or review
+step 3: global phase labels, separate coordinator paths, same-ID restrictions,
+common completion and bounded error sequences remain as documented.
+
+## Whole implementation refactor
+
+The follow-up refactor covers the custom CAN core, OMNeT++ applications, CARLA
+Python bridge, build/run entry points and supporting check/archive/analyze tools.
+It retains the selected protocol behavior and does not implement review step 3.
+
+| Area | Structure after refactoring |
+|---|---|
+| Digital CAN primitives | `BitRun` handles consecutive logical bits; `CanFormat` shares logical fields, payload extraction and CRC comparison. Codec serialization builds one logical stream. Receiver status derives from its phase. |
+| Adapter boundary | `CanPayload` shares hex conversion; `CanMessages` shares OMNeT++ frame conversion. Synthetic releases store a `CanFrame` and use an owned timer lookup. |
+| Bus coordinator | `CanBusConfig`, `CanBusModule`, `CanBusQueue`, `CanBusNodes`, `CanBusErrors` and `CanBusTrace` separate setup, samples, admission, delivery, recovery and output. |
+| Co-simulation | `CosimBridge` separates request parsing, frame submission, barrier replies and delivery recording. The STEP wire format and harvest semantics stay the same. |
+| Vehicle bridge | `can_vehicle_signals.py` supplies one mapping for command encode/decode/expiry and shared value bounds. `phase1_bridge.py` separates due releases, delivery processing and stepping; `bridge_manager.py` retains CARLA/UI lifecycle. |
+| Tools | Shell runners share environment activation. The checker has named scenario groups. The analyzer separates one-event counter checks from trace continuity. Archiving uses the actual current source/test paths. |
+
+Verification after refactoring:
+
+- All 23 standalone scenarios pass; all 22 event trace files match the prior
+  implementation including timestamps, counters, payloads and attempt identity.
+- A separate before/after probe compares 256 generated frames across DLC 0–8,
+  every single-bit mutation, every truncation and an extra-tail case. Serialized
+  metadata, batch outcomes, incremental outcomes and both observer outputs match.
+- Python 3.9 comparisons cover all 17 DBC messages, 60 step exchanges, control
+  expiry and the same 22 analyzer traces. No CARLA server is needed for these
+  deterministic checks; they do not establish full CARLA runtime agreement.
+- The complete native build (using temporary ZeroMQ development files and the
+  installed runtime library), all configured runner profiles, analyzer, archiver,
+  manifest freshness and shell syntax checks pass. `NoAckPassiveLimit` retains
+  its expected explicit unsupported-case failure. Installer validation is syntax
+  only; it is not reinstalled as part of refactoring.
+- A real localhost ZeroMQ exchange verifies an early barrier, two arbitrating
+  frame deliveries, one-time harvest and STOP/BYE through the co-simulation runner.
+- The existing Python suite passes 65 tests. Its preexisting exact comparison of
+  `1.1 - 1.0` against `0.1` was reproduced from HEAD and corrected to use
+  `pytest.approx`; surveillance production behavior was not changed.
+
+Generated evidence, temporary verification programs and downloaded build files
+remain outside source control. Full CARLA execution and the later roadmap
+capabilities are still separate work.
 
 ## Validation based on model properties
 

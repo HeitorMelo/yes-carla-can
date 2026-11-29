@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -eo pipefail
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-omnet="${OMNETPP_ROOT:-$root/.tools/omnetpp-6.0.2}"
-source "$omnet/setenv" -q
-cd "$root"
+
+source "$(dirname "${BASH_SOURCE[0]}")/omnet_env.sh"
+activate_omnet
+cd "$project_root"
 exec ./omnet/src/canlab -u Cmdenv -n omnet/ned -f omnet/simulations/cosim.ini "$@"

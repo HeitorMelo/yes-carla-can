@@ -36,7 +36,9 @@ public:
     bool mayTransmit() const { return state() != ControllerState::BusOff; }
     bool mayAcknowledge() const { return state() != ControllerState::BusOff; }
     bool emitsActiveErrorFlag() const { return state() == ControllerState::ErrorActive; }
-    unsigned suspendTransmissionBits() const { return state() == ControllerState::ErrorPassive ? 8u : 0u; }
+    unsigned suspendTransmissionBits() const {
+        return state() == ControllerState::ErrorPassive ? 8u : 0u;
+    }
 
     TxObservation observeTransmitBit(const Bit& transmitted, bool observedDominant) const;
     void transmitError(ErrorKind kind, TransmitErrorContext context = {});

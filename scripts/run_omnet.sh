@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 set -eo pipefail
 
-project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-omnet_dir="${OMNETPP_ROOT:-${project_root}/.tools/omnetpp-6.0.2}"
+source "$(dirname "${BASH_SOURCE[0]}")/omnet_env.sh"
 config=Baseline
 seed=1
 output=""
@@ -23,7 +22,11 @@ if [[ -z "$output" || ! "$seed" =~ ^[0-9]+$ ]]; then
     echo "An output directory and a nonnegative integer seed are required." >&2
     exit 2
 fi
-case "$observer" in on|true) observer=true ;; off|false) observer=false ;; *) echo "Observer must be on or off" >&2; exit 2 ;; esac
+case "$observer" in
+    on|true) observer=true ;;
+    off|false) observer=false ;;
+    *) echo "Observer must be on or off" >&2; exit 2 ;;
+esac
 if [[ ! -x "${project_root}/omnet/src/canlab" ]]; then
     echo "CAN simulation has not been built; run ./scripts/build_omnet.sh first." >&2
     exit 1
@@ -33,8 +36,9 @@ if [[ -e "${output}/events.jsonl" ]]; then
     exit 1
 fi
 mkdir -p "$output"
-output="$(cd "$output" && pwd)"
-source "${omnet_dir}/setenv" -q
+output="$(activate_omnet
+cd "$output" && pwd)"
+activate_omnet
 cd "$output"
 "${project_root}/omnet/src/canlab" -u Cmdenv -c "$config" \
     -n "${project_root}/omnet/ned" "${project_root}/omnet/simulations/omnetpp.ini" \

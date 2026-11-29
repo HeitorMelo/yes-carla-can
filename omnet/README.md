@@ -114,3 +114,19 @@ attack behavior, keyboard response under load, or full protocol conformance.
   fault has not been diagnosed.
 - The OMNeT++ executable now links against ZeroMQ, including for standalone
   configurations built with `scripts/build_omnet.sh`.
+
+## Implementation review path
+
+Start with [`src/can/README.md`](src/can/README.md) for the reusable digital CAN
+objects, then [`src/apps/README.md`](src/apps/README.md) for the OMNeT++ flow.
+Configuration, normal samples, delivery, error recovery and tracing are in
+separate files. `omnet/.clang-format` records their formatting style.
+
+At the vehicle boundary, read `can_vehicle_signals.py` for the shared control
+mappings and signal bounds, `bridge_manager.py` for CARLA/UI lifecycle and
+control expiry, and `phase1_bridge.py` for periodic release, STEP exchanges and
+received deliveries. Their existing scheduling and expiry rules are preserved.
+
+The build/run entry points share `scripts/omnet_env.sh`. The Stage 1–2 checker
+is grouped by behavior; the analyzer separates per-event counter rules from
+trace continuity; the archive tool follows the current source/test layout.

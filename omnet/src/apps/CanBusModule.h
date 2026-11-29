@@ -2,8 +2,7 @@
 #define CANLAB_CANBUSMODULE_H
 
 #include "../can/CanBus.h"
-#include "../can/CanController.h"
-#include "../can/CanErrorRecovery.h"
+#include "../can/CanNode.h"
 #include <deque>
 #include <fstream>
 #include <omnetpp.h>
@@ -18,7 +17,7 @@ class CanEvent;
 // CanBus resolves a wire sample; each ECU's CanController and CanReceiver
 // retain that ECU's protocol state. This module schedules and connects them.
 class CanBusModule : public omnetpp::cSimpleModule {
-  private:
+private:
     // A frame keeps its identity across transmission attempts.
     struct PendingFrame {
         CanFrame frame;
@@ -26,45 +25,28 @@ class CanBusModule : public omnetpp::cSimpleModule {
         std::string uid;
         unsigned attempt = 0;
     };
-    struct Contender {
-        PendingFrame pending;
-        WireFrame wire;
-    };
     struct ReceiverError {
         std::string ecu;
         DecodeStatus status = DecodeStatus::NeedMore;
         size_t bit = 0;
     };
-    struct NodeSample {
-        std::string ecu;
-        ReceiveSampleResult received;
-    };
-    // State belongs to one ECU, even though OMNeT++ schedules one bus module.
+    using NodeSamples = std::unordered_map<std::string, NodeObservation>;
+
+    // Protocol state is reusable; only adapter metadata and absolute timing
+    // depend on OMNeT++ here.
     struct Node {
-        CanController controller;
-        CanReceiver receiver;
-        CanErrorRecovery recovery;
+        CanNode can;
         PendingFrame recoveryFrame;
         omnetpp::simtime_t eligibleAt = SIMTIME_ZERO;
-        bool errorDetected = false;
-        bool errorAsTransmitter = false;
-        bool deferredAck = false;
-        bool hasSampleOverride = false;
-        bool sampleOverride = false;
-
-        bool canAcknowledge() const {
-            return controller.mayAcknowledge() && !errorDetected &&
-                   !recovery.active() && receiver.ackEligible();
-        }
-        ReceiveSampleResult sample(bool dominant, std::int64_t timeNs) {
-            return receiver.sample(dominant, timeNs);
-        }
-        bool observedBit(bool dominant) const {
-            return hasSampleOverride ? sampleOverride : dominant;
-        }
     };
-    enum SelfKind { StartBus = 1, BeginBit = 2, ResolveBit = 3, ErrorBit = 4, FinishError = 5,
-                    IdleRecovery = 6 };
+    enum SelfKind {
+        StartBus = 1,
+        BeginBit = 2,
+        ResolveBit = 3,
+        ErrorBit = 4,
+        FinishError = 5,
+        IdleRecovery = 6
+    };
 
     // Participation is independent of the applications connected to rxOut.
     std::unordered_map<std::string, Node> nodes;
@@ -73,13 +55,11 @@ class CanBusModule : public omnetpp::cSimpleModule {
 
     // Pending frames and nodes currently participating in a bus attempt.
     std::deque<PendingFrame> queue;
-    std::vector<Contender> contenders;
+    std::vector<PendingFrame> contenders;
     PendingFrame active{};
-    WireFrame wire{};
     std::vector<bool> sampledBusBits;
 
     // Shared-bus timing and the current attempt's state.
-    size_t bitIndex = 0;
     omnetpp::simtime_t bitStartTime;
     bool attackDominant = false;
     bool attackNextBit = false;
@@ -87,6 +67,7 @@ class CanBusModule : public omnetpp::cSimpleModule {
     bool failed = false;
     bool deliveredFrame = false;
     size_t errorWireIndex = 0;
+    size_t recoveryBitLimit = 0;
     size_t maxQueueDepth = 0;
     omnetpp::simtime_t bitDuration;
     omnetpp::cMessage* event = nullptr;
@@ -94,21 +75,23 @@ class CanBusModule : public omnetpp::cSimpleModule {
 
     // Node state and reception (CanBusNodes.cc).
     CanController& controller(const std::string& ecu);
-    bool isTransmitter(const std::string& ecu) const;
     bool acknowledgementPresent() const;
-    std::vector<NodeSample> sampleReceivers(bool dominant);
-    void commitReceivers(const std::vector<NodeSample>& samples);
+    NodeSamples sampleNodes(bool dominant);
+    std::vector<ReceiverError> receiverErrors(const NodeSamples& samples) const;
+    void commitReceivers(const NodeSamples& samples);
     bool hasRecovery() const;
     void sampleRecoveries(bool dominant);
-    bool handlePassiveReceiverErrors(const std::vector<ReceiverError>& errors);
     void deliverFrame();
+    void sendDelivery(int gateIndex, const CanFrame& receivedFrame);
+
+    // Error signaling, recovery and retry (CanBusErrors.cc).
+    bool handlePassiveReceiverErrors(const std::vector<ReceiverError>& errors);
     void failAttempt(const char* reason, const std::vector<size_t>& errorTransmitters = {},
                      const char* errorField = "ErrorFlag",
                      const std::vector<ReceiverError>& receiverErrors = {});
     void sampleErrorBit();
     void beginNodeError(const std::string& ecu, ErrorKind kind, bool transmitter,
                         const char* reason, int index, const char* field);
-    void sendDelivery(int gateIndex, const CanFrame& receivedFrame);
 
     // Queue admission and attempt selection (CanBusQueue.cc).
     void validateSameIdContenders() const;
@@ -116,17 +99,21 @@ class CanBusModule : public omnetpp::cSimpleModule {
     void acceptRequest(CanEvent* request);
     void beginAttempt();
 
-    // Shared bit resolution and event dispatch (CanBusModule.cc).
+    // Configuration (CanBusConfig.cc) and runtime dispatch (CanBusModule.cc).
     void beginBit();
     void resolveBit();
     void finishFrame();
+    void validateResolvedFrame(bool includeIntermission) const;
+    void scheduleBusStart(omnetpp::simtime_t when);
+    void handleSampleOverride(CanEvent* fault);
 
     // Read-only outputs (CanBusTrace.cc).
     void writeTrace(const char* eventName, const char* reason, int bit = -1, const char* field = "",
-                    unsigned tecBefore = 0, unsigned recBefore = 0, const PendingFrame* frame = nullptr);
+                    unsigned tecBefore = 0, unsigned recBefore = 0,
+                    const PendingFrame* frame = nullptr);
     void sendWireObservation(const char* type, bool dominant = false);
 
-  protected:
+protected:
     void initialize() override;
     void handleMessage(omnetpp::cMessage* message) override;
     void finish() override;

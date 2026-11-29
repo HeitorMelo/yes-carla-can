@@ -3,6 +3,7 @@
 #include "../can/CanBus.h"
 #include "../can/CanController.h"
 #include "../can/CanErrorRecovery.h"
+#include "../can/CanNode.h"
 #include "../can/PassiveWireDecoder.h"
 #include "../can/WireObserver.h"
 #include <omnetpp.h>
@@ -96,6 +97,65 @@ void checkReservedBitAndAck() {
             "format-only guard must leave the local ACK decision to the transmitter");
 }
 
+void checkNodeOwnership() {
+    CanFrame frame{};
+    frame.id = 0x123;
+    frame.dlc = 1;
+    frame.data[0] = 0x55;
+    CanNode first, second;
+    for (auto* node : {&first, &second}) {
+        node->beginFrame();
+        node->startTransmit(frame);
+    }
+
+    first.sampleFrame(first.transmitBit().dominant, 0);
+    require(first.transmitCursor() == 1 && second.transmitCursor() == 0,
+            "sampling one node does not advance another transmitter");
+    second.sampleFrame(second.transmitBit().dominant, 0);
+    second.loseArbitration();
+    require(second.activity() == NodeActivity::Receiving && second.controller().tec() == 0,
+            "arbitration loss switches to reception without counter penalty");
+
+    first.overrideNextSample(!first.transmitBit().dominant);
+    require(first.sampleFrame(first.transmitBit().dominant, 2000).transmitted == TxObservation::BitError,
+            "transmitter interprets its own one-shot sample override");
+    require(first.canOverrideSample(), "local override consumed by exactly one sample");
+    first.beginError(ErrorKind::Bit, true);
+    require(first.recovering() && first.drivesErrorFlag() && first.controller().tec() == 8 &&
+            second.transmitCursor() == 1 && second.controller().tec() == 0,
+            "one node's error changes only its activity and counters");
+    for (unsigned bit = 0; bit < 17; ++bit) {
+        const auto recovered = first.sampleRecovery(bit < 6);
+        require(recovered.complete == (bit == 16), "node owns its recovery progress");
+    }
+    require(first.activity() == NodeActivity::Detached && !first.canAcknowledge(),
+            "recovered node waits for the next frame");
+    const auto cursor = first.transmitCursor();
+    first.sampleFrame(true, 4000);
+    require(first.transmitCursor() == cursor, "detached node does not resume its failed stream");
+    first.beginFrame();
+    require(first.activity() == NodeActivity::Receiving, "new frame admits a recovered node");
+    first.endFrame();
+    require(first.activity() == NodeActivity::Idle, "completed frame returns an unaffected node to idle");
+
+    // The arbitration loser must retain its already sampled SOF and decode
+    // the winning frame without restarting its receive parser.
+    const auto wire = CanCodec::serialize(frame);
+    unsigned accepted = 0;
+    for (std::size_t bit = 1; bit < wire.bits.size(); ++bit) {
+        const bool dominant = wire.bits[bit].dominant || wire.bits[bit].field == Field::ACK;
+        const auto sample = second.sampleFrame(dominant, bit * 2000).received;
+        require(sample.event != ReceiveEvent::ErrorDetected, "arbitration loser preserves receive progress");
+        accepted += sample.event == ReceiveEvent::FrameComplete;
+    }
+    require(accepted == 1 && second.transmitCursor() == 1, "receiver does not advance its old TX cursor");
+
+    CanNode busOff(256);
+    busOff.beginFrame();
+    require(busOff.activity() == NodeActivity::Idle && !busOff.canAcknowledge() &&
+            !busOff.canOverrideSample() && !busOff.drivesErrorFlag(), "bus-off node remains isolated");
+}
+
 void checkRecoveryRules() {
     CanErrorRecovery active;
     active.start(true);
@@ -187,6 +247,7 @@ class Stage12Fixture : public cSimpleModule {
 protected:
     void initialize() override {
         checkReservedBitAndAck();
+        checkNodeOwnership();
         checkRecoveryRules();
         if (par("enabled").boolValue()) {
             timer = new cMessage("localSampleFault");

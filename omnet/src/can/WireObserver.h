@@ -1,5 +1,6 @@
 #pragma once
 
+#include "BitRun.h"
 #include <cstdint>
 
 namespace canlab {
@@ -13,23 +14,21 @@ public:
     void sample(bool dominant) {
         const bool bit = !dominant;
         if (!started_) {
-            if (!dominant) return;
+            if (!dominant)
+                return;
             started_ = true;
             logicalCount_ = 1; // SOF
-            last_ = false;
-            run_ = 1;
+            bitRun_.observe(false);
             return;
         }
-        if (invalid_) return;
+        if (invalid_)
+            return;
 
-        if (stuffDue_) {
-            if (bit == last_) {
+        if (bitRun_.stuffDue()) {
+            if (!bitRun_.acceptStuff(bit)) {
                 invalid_ = true;
                 return;
             }
-            last_ = bit;
-            run_ = 1;
-            stuffDue_ = false;
             return;
         }
 
@@ -44,29 +43,20 @@ public:
         }
         ++logicalCount_;
 
-        if (bit == last_) {
-            ++run_;
-        } else {
-            last_ = bit;
-            run_ = 1;
-        }
-        if (run_ == 5) stuffDue_ = true;
+        bitRun_.observe(bit);
     }
 
     bool nextDataBitIs(std::uint16_t id, int logicalIndex) const {
-        return started_ && !invalid_ && !stuffDue_ && logicalCount_ >= 19 &&
-            dlc_ <= 8 && logicalIndex >= 19 &&
-            static_cast<unsigned>(logicalIndex) < 19 + dlc_ * 8 &&
-            id_ == id && logicalCount_ == static_cast<unsigned>(logicalIndex);
+        return started_ && !invalid_ && !bitRun_.stuffDue() && logicalCount_ >= 19 && dlc_ <= 8 &&
+               logicalIndex >= 19 && static_cast<unsigned>(logicalIndex) < 19 + dlc_ * 8 &&
+               id_ == id && logicalCount_ == static_cast<unsigned>(logicalIndex);
     }
 
 private:
     bool started_ = false;
     bool invalid_ = false;
-    bool last_ = false;
-    bool stuffDue_ = false;
+    BitRun bitRun_;
     unsigned logicalCount_ = 0;
-    unsigned run_ = 0;
     unsigned dlc_ = 0;
     std::uint16_t id_ = 0;
 };

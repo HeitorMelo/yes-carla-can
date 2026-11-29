@@ -1,5 +1,6 @@
 #pragma once
 
+#include "BitRun.h"
 #include <cstdint>
 
 namespace canlab {
@@ -7,7 +8,7 @@ namespace canlab {
 // Streaming, read-only classification of already sampled standard CAN bits.
 // The caller supplies no frame ID, payload, or intended future position.
 struct ObservedBit {
-    const char *field = "Unknown";
+    const char* field = "Unknown";
     int logicalIndex = -1;
     bool stuffed = false;
     bool valid = true;
@@ -18,26 +19,27 @@ public:
     void reset() { *this = PassiveWireDecoder{}; }
 
     ObservedBit sample(bool dominant) {
-        if (invalid_) return invalidBit();
+        if (invalid_)
+            return invalidBit();
         const bool value = !dominant;
 
         if (!started_) {
-            if (!dominant) return invalidBit();
+            if (!dominant)
+                return invalidBit();
             started_ = true;
         }
 
-        if (stuffDue_) {
+        if (bitRun_.stuffDue()) {
             ObservedBit result;
             result.field = previousField_;
             result.stuffed = true;
-            if (value == previous_) return invalidBit(result);
-            previous_ = value;
-            run_ = 1;
-            stuffDue_ = false;
+            if (!bitRun_.acceptStuff(value))
+                return invalidBit(result);
             return result;
         }
 
-        if (logicalCount_ >= protectedLength_) return sampleTrailer();
+        if (logicalCount_ >= protectedLength_)
+            return sampleTrailer();
         return sampleProtected(value);
     }
 
@@ -83,49 +85,48 @@ private:
         const unsigned index = logicalCount_++;
         const unsigned crcStart = headerBits + dlc_ * 8;
 
-        if (index == 0) result.field = "SOF";
-        else if (index <= 12) result.field = "Arbitration";
-        else if (index < headerBits) result.field = "Control";
-        else if (index < crcStart) result.field = "Data";
-        else result.field = "CRC";
+        if (index == 0)
+            result.field = "SOF";
+        else if (index <= 12)
+            result.field = "Arbitration";
+        else if (index < headerBits)
+            result.field = "Control";
+        else if (index < crcStart)
+            result.field = "Data";
+        else
+            result.field = "CRC";
         result.logicalIndex = static_cast<int>(index >= crcStart ? index - crcStart : index);
 
         if (index >= 1 && index <= 11) {
             id_ = static_cast<std::uint16_t>((id_ << 1) | value);
         }
         // RTR and IDE remain unsupported; receivers accept either reserved r0 value.
-        if (index >= 12 && index <= 13 && value) invalid_ = true;
+        if (index >= 12 && index <= 13 && value)
+            invalid_ = true;
         if (index >= 15 && index <= 18) {
             dlc_ = (dlc_ << 1) | static_cast<unsigned>(value);
             if (index == 18) {
-                if (dlc_ > 8) invalid_ = true;
+                if (dlc_ > 8)
+                    invalid_ = true;
                 protectedLength_ = headerBits + dlc_ * 8 + crcBits;
             }
         }
 
-        if (run_ == 0 || value != previous_) {
-            previous_ = value;
-            run_ = 1;
-        } else {
-            ++run_;
-        }
+        bitRun_.observe(value);
         previousField_ = result.field;
-        stuffDue_ = run_ == 5;
         result.valid = !invalid_;
         return result;
     }
 
     bool started_ = false;
     bool invalid_ = false;
-    bool stuffDue_ = false;
-    bool previous_ = false;
-    unsigned run_ = 0;
+    BitRun bitRun_;
     unsigned logicalCount_ = 0;
     unsigned protectedLength_ = headerBits + crcBits;
     unsigned dlc_ = 0;
     unsigned trailingCount_ = 0;
     std::uint16_t id_ = 0;
-    const char *previousField_ = "Unknown";
+    const char* previousField_ = "Unknown";
 };
 
 } // namespace canlab

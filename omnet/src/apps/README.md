@@ -2,27 +2,46 @@
 
 ## Bus and node responsibilities
 
-`CanBusModule` is the OMNeT++ coordinator. It schedules shared-bus events and
-stores a separate node containing a `CanController`, `CanReceiver`, and
-`CanErrorRecovery` for each
-configured ECU. All configured nodes sample the bus independently of whether an
-application is connected to their receive output.
-The physical bus is represented by `CanBus::resolve`: it combines drives into
-one dominant or recessive sample. Each controller and receiver interprets that
-sample using its own state. They are C++ objects owned by the coordinator, not
-separate OMNeT++ modules.
+`CanBusModule` schedules shared-bus events, application queues and deliveries.
+Each ECU owns a reusable `CanNode` from `src/can`, containing its own transmit
+stream and cursor, receiver, counters, protocol activity and error recovery.
+The adapter adds only frame identity for tracing and an absolute eligibility
+time for suspension. No protocol object depends on OMNeT++ or CARLA.
+
+`CanBus::resolve` combines the current drives into one dominant/recessive sample.
+`CanNode::sampleFrame` interprets that sample and advances only that node's
+transmit cursor or receiver. The coordinator collects outcomes before committing
+arbitration, delivery and error starts. Losing arbitration switches a node to
+reception without resetting the header it already sampled.
 
 The coordinator is organized by responsibility:
 
-- `CanBusModule.h`: shared data and the interface between responsibilities.
-- `CanBusModule.cc`: initialization, event dispatch, and shared bit resolution.
+- `CanBusModule.h`: adapter metadata, queues and scheduling interface.
+- `../can/CanNode.h` / `.cc`: reusable node activity, transmit progress and recovery.
+- `CanBusConfig.cc`: parameter validation and node setup.
+- `CanBusModule.cc`: event dispatch and normal drive/resolve/sample/commit flow.
 - `CanBusQueue.cc`: frame admission, queues, and transmission attempt selection.
-- `CanBusNodes.cc`: node reception, ACK eligibility, success, and error outcomes.
+- `CanBusNodes.cc`: node reception, ACK eligibility, success and delivery.
+- `CanBusErrors.cc`: error signaling, independent recovery and retry.
+- `CanMessages.h`: shared conversion between CAN frames and OMNeT++ messages.
 - `CanBusTrace.cc`: trace records and passive-observer messages.
 
-Start with `handleMessage()` and follow `beginAttempt()`, `beginBit()`, and
-`resolveBit()`. The latter resolves the bus once, then passes that sample to
-the node-specific logic. Error handling retains the limitations described below.
+Review the code in this order:
+
+1. `CanNode.h`: ownership, activity states and public operations.
+2. `CanNode.cc`: `beginFrame`, `startTransmit`, `sampleFrame`, `beginError`,
+   `sampleRecovery`. Idle/receiving/transmitting/recovering/detached activity is
+   separate from error-active/error-passive/bus-off confinement.
+3. `CanBusQueue.cc::beginAttempt`: select FIFO heads and start their node streams.
+4. `CanBusModule.cc::resolveBit`: collect drives, resolve, sample nodes and commit.
+5. `CanBusNodes.cc`: record receive/transmit success and deliver frames.
+6. `CanBusErrors.cc`: begin local errors, observe recovery and schedule retries.
+7. `CosimBridge.cc`: parse STEP requests, submit frames and harvest deliveries.
+
+The normal/error/idle event paths remain separate. The coordinator still uses
+one contender's field to label the shared phase and recognizes the common EOF
+boundary. A unified loop, divergent streams and distinct receiver/transmitter
+completion belong to review step 3; moving the cursor does not implement them.
 
 ## Network applications
 
@@ -64,3 +83,14 @@ standalone checks, including seeded bus-off participation guards.
 Existing legacy driver source remains in the tree, but the active topology
 does not instantiate it or connect a drive gate. The revised Phase 1 runner
 uses only the passive network profiles in `omnetpp.ini`.
+
+## Formatting and shared conversions
+
+The C++ style is recorded in `omnet/.clang-format`: four-space indentation,
+100-column lines and separate control-flow statements. Generated `CanEvent_m`
+files are excluded from manual formatting.
+
+`CanMessages.h` copies frame fields once for applications, delivery and the
+co-simulation boundary. `CanPayload.h` provides shared hexadecimal parsing and
+rendering. A synthetic release stores a `CanFrame` directly, and its timer is
+looked up in the owned timer list rather than encoding an index in a void pointer.

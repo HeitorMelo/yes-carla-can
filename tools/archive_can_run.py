@@ -31,14 +31,26 @@ def source_tree_hash(paths: list[Path]) -> str:
     return digest.hexdigest()
 
 
+def files_with_suffixes(roots, suffixes):
+    return [
+        path
+        for root in roots
+        for path in root.rglob("*")
+        if path.is_file() and path.suffix in suffixes
+    ]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_dir", type=Path)
     parser.add_argument("--config", required=True)
     parser.add_argument("--seed", required=True, type=int)
     parser.add_argument("--observer", choices=("on", "off"), default="on")
-    parser.add_argument("--omnet-root", type=Path,
-                        default=Path(sys.argv[0]).resolve().parents[1] / ".tools/omnetpp-6.0.2")
+    parser.add_argument(
+        "--omnet-root",
+        type=Path,
+        default=Path(sys.argv[0]).resolve().parents[1] / ".tools/omnetpp-6.0.2",
+    )
     args = parser.parse_args()
     run_dir = args.run_dir.resolve()
     trace = run_dir / "events.jsonl"
@@ -52,22 +64,30 @@ def main() -> int:
         print("cannot archive run; missing files: " + ", ".join(missing), file=sys.stderr)
         return 2
 
-    source_paths = [ROOT / "omnet/Makefile", ROOT / "scripts/build_omnet.sh"]
-    source_paths += [p for base in (ROOT / "omnet/src", ROOT / "omnet/ned", ROOT / "omnet/simulations")
-                     for p in base.rglob("*") if p.is_file() and p.suffix in {".cc", ".cpp", ".h", ".msg", ".ned", ".ini"}]
-    validation_paths = [ROOT / "scripts/test_phase1.sh", ROOT / "scripts/run_omnet.sh",
-                        ROOT / "tests/test_analyze_can_experiment.py"]
-    validation_paths += [p for base in (ROOT / "omnet/tests", ROOT / "tools")
-                         for p in base.rglob("*") if p.is_file() and p.suffix in {".cc", ".py", ".json", ".csv"}]
+    source_paths = [ROOT / "scripts/build_omnet.sh", ROOT / "scripts/omnet_env.sh"]
+    source_paths += files_with_suffixes(
+        (ROOT / "omnet/src", ROOT / "omnet/ned", ROOT / "omnet/simulations"),
+        {".cc", ".cpp", ".h", ".msg", ".ned", ".ini"},
+    )
+    validation_paths = [ROOT / "scripts/run_omnet.sh"]
+    validation_paths += files_with_suffixes(
+        (ROOT / "tests/omnet", ROOT / "tools"),
+        {".cc", ".ned", ".py", ".json", ".csv"},
+    )
     compiler = subprocess.run(["g++", "--version"], check=False, capture_output=True, text=True)
-    output_files = sorted(p for p in run_dir.rglob("*") if p.is_file() and p.name != "run_metadata.json")
+    output_files = sorted(
+        p for p in run_dir.rglob("*") if p.is_file() and p.name != "run_metadata.json"
+    )
     record = {
         "format": "canlab-run-metadata-v1",
         "config": args.config,
         "seed": args.seed,
         "observer": args.observer,
         "dbc": {"path": "data/carla_multi_ecu.dbc", "sha256": sha256(dbc)},
-        "runtime_manifest": {"path": "integration/omnet/ecu_manifest.json", "sha256": sha256(manifest)},
+        "runtime_manifest": {
+            "path": "integration/omnet/ecu_manifest.json",
+            "sha256": sha256(manifest),
+        },
         "build": {
             "binary": "omnet/src/canlab",
             "binary_sha256": sha256(binary),
@@ -80,8 +100,12 @@ def main() -> int:
             "platform": platform.platform(),
         },
         "outputs": [
-            {"path": path.relative_to(run_dir).as_posix(), "size_bytes": path.stat().st_size,
-             "sha256": sha256(path)} for path in output_files
+            {
+                "path": path.relative_to(run_dir).as_posix(),
+                "size_bytes": path.stat().st_size,
+                "sha256": sha256(path),
+            }
+            for path in output_files
         ],
     }
     target = run_dir / "run_metadata.json"

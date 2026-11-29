@@ -1,7 +1,7 @@
 #include "CanBusModule.h"
 #include "CanEvent_m.h"
 
-#include <iomanip>
+#include "../can/CanPayload.h"
 #include <sstream>
 #include <string>
 
@@ -37,18 +37,16 @@ void CanBusModule::writeTrace(const char* name, const char* reason, int index, c
         return;
     const PendingFrame& record = frame ? *frame : active;
     const auto& ctl = controller(record.ecu);
-    std::ostringstream payload;
-    payload << std::hex << std::setfill('0');
-    for (unsigned i = 0; i < record.frame.dlc; ++i)
-        payload << std::setw(2) << static_cast<unsigned>(record.frame.data[i]);
     const auto now = static_cast<int64_t>(simTime().inUnit(SIMTIME_NS));
-    trace << "{\"time_ns\":" << now << ",\"run\":\"" << getEnvir()->getConfigEx()->getActiveConfigName()
+    trace << "{\"time_ns\":" << now << ",\"run\":\""
+          << getEnvir()->getConfigEx()->getActiveConfigName()
           << "\",\"run_number\":" << getEnvir()->getConfigEx()->getActiveRunNumber()
           << ",\"seed\":" << par("experimentSeed").intValue() << ",\"ecu\":\"" << record.ecu
           << "\",\"frame_uid\":\"" << record.uid << "\",\"attempt\":" << record.attempt
-          << ",\"can_id\":" << record.frame.id << ",\"dlc\":" << static_cast<unsigned>(record.frame.dlc)
-          << ",\"payload_hex\":\"" << payload.str() << "\",\"event\":\"" << name << "\",\"reason\":\""
-          << reason << "\",\"field\":\"" << field << "\",\"bit_index\":" << index
+          << ",\"can_id\":" << record.frame.id
+          << ",\"dlc\":" << static_cast<unsigned>(record.frame.dlc) << ",\"payload_hex\":\""
+          << payloadHex(record.frame) << "\",\"event\":\"" << name << "\",\"reason\":\"" << reason
+          << "\",\"field\":\"" << field << "\",\"bit_index\":" << index
           << ",\"tec_before\":" << tecBefore << ",\"tec_after\":" << ctl.tec()
           << ",\"rec_before\":" << recBefore << ",\"rec_after\":" << ctl.rec() << ",\"state\":\""
           << stateName(ctl.state()) << "\",\"queue_depth\":" << queue.size();

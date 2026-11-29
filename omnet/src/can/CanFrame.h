@@ -15,10 +15,14 @@ struct CanFrame {
     std::array<std::uint8_t, 8> data{};
 
     void validate() const {
-        if (extended) throw std::invalid_argument("extended CAN frames are unsupported");
-        if (remote) throw std::invalid_argument("remote CAN frames are unsupported");
-        if (id > 0x7ff) throw std::invalid_argument("standard CAN identifier exceeds 11 bits");
-        if (dlc > 8) throw std::invalid_argument("Classical CAN DLC exceeds 8");
+        if (extended)
+            throw std::invalid_argument("extended CAN frames are unsupported");
+        if (remote)
+            throw std::invalid_argument("remote CAN frames are unsupported");
+        if (id > 0x7ff)
+            throw std::invalid_argument("standard CAN identifier exceeds 11 bits");
+        if (dlc > 8)
+            throw std::invalid_argument("Classical CAN DLC exceeds 8");
     }
 };
 

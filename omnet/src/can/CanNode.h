@@ -1,0 +1,76 @@
+#pragma once
+
+#include "CanController.h"
+#include "CanErrorRecovery.h"
+
+namespace canlab {
+
+// Protocol activity is independent of fault confinement (active/passive/off).
+// Detached means recovered, but waiting for a new frame rather than joining
+// the middle of an existing transmission.
+enum class NodeActivity { Idle, Receiving, Transmitting, Recovering, Detached };
+
+struct NodeObservation {
+    ReceiveSampleResult received;
+    TxObservation transmitted = TxObservation::Match;
+};
+
+struct NodeRecoveryObservation {
+    bool complete = false;
+    bool ackCounterChanged = false;
+    bool receiveCounterChanged = false;
+    unsigned tecBefore = 0;
+    unsigned recBefore = 0;
+    unsigned suspendBits = 0;
+};
+
+// One digital CAN controller, without OMNeT++, queues, application metadata or
+// simulation-time scheduling. Drives change only when the caller commits an
+// outcome; sampling advances only this node's transmit cursor and RX decoder.
+class CanNode {
+public:
+    CanNode() = default;
+    explicit CanNode(unsigned tec, unsigned rec = 0) : controller_(tec, rec) {}
+
+    CanController& controller() { return controller_; }
+    const CanController& controller() const { return controller_; }
+    NodeActivity activity() const { return activity_; }
+    bool transmitting() const { return activity_ == NodeActivity::Transmitting; }
+    bool recovering() const { return activity_ == NodeActivity::Recovering; }
+    bool hasError() const { return recovering() || activity_ == NodeActivity::Detached; }
+    bool drivesErrorFlag() const { return recovering() && recovery_.drivesDominant(); }
+    bool canAcknowledge() const;
+    bool canOverrideSample() const;
+
+    // The current coordinator admits receivers at an explicit new SOF. SOF
+    // admission from local observations is a later coordinator change.
+    void beginFrame();
+    void startTransmit(const CanFrame& frame);
+    void loseArbitration();
+    void endFrame();
+    bool hasTransmitBit() const {
+        return transmitting() && transmitCursor_ < transmitWire_.bits.size();
+    }
+    const Bit& transmitBit() const;
+    std::size_t transmitCursor() const { return transmitCursor_; }
+    std::size_t transmitLength() const { return transmitWire_.bits.size(); }
+
+    NodeObservation sampleFrame(bool dominant, std::int64_t timeNs);
+    void overrideNextSample(bool dominant);
+    bool beginError(ErrorKind kind, bool transmitter);
+    NodeRecoveryObservation sampleRecovery(bool dominant);
+
+private:
+    CanController controller_;
+    CanReceiver receiver_;
+    CanErrorRecovery recovery_;
+    WireFrame transmitWire_;
+    std::size_t transmitCursor_ = 0;
+    NodeActivity activity_ = NodeActivity::Idle;
+    bool failedAsTransmitter_ = false;
+    bool deferredAck_ = false;
+    bool hasSampleOverride_ = false;
+    bool sampleOverride_ = false;
+};
+
+} // namespace canlab

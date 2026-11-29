@@ -6,7 +6,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import math
 from pathlib import Path
 
 import carla
@@ -14,20 +13,18 @@ import cantools
 import pygame
 import zmq
 
+from can_vehicle_signals import (
+    CONTROL_IDS,
+    CONTROL_SIGNALS,
+    TELEMETRY_MESSAGES,
+    bounded_value,
+    telemetry_values,
+)
 
 DEFAULT_DELTA = 0.02
 ROOT = Path(__file__).resolve().parent
 DEFAULT_MANIFEST = ROOT / "integration/omnet/ecu_manifest.json"
 BRIDGE_PRODUCERS = {"Powertrain_ECU", "Chassis_ECU", "ADAS_ECU", "Body_ECU"}
-CONTROL_IDS = {
-    "THROTTLE": 1536,
-    "BRAKE": 1537,
-    "STEER": 1538,
-    "REVERSE": 1539,
-    "HAND_BRAKE": 1540,
-    "MANUAL_TRANSMISSION": 1542,
-    "GEAR": 1543,
-}
 
 
 def message_producers(db, dbc_path: Path, manifest_path: Path) -> dict[int, str]:
@@ -48,10 +45,14 @@ def message_producers(db, dbc_path: Path, manifest_path: Path) -> dict[int, str]
         if len(message.senders) != 1 or message.senders[0] not in BRIDGE_PRODUCERS:
             raise ValueError(f"{message.name}: expected one supported ECU producer")
         producer = message.senders[0]
-        if (entry is None or entry["name"] != message.name
-                or entry["producer"] != producer or entry["dlc"] != message.length
-                or entry["cycle_ns"] != (message.cycle_time or 0) * 1_000_000
-                or producer not in manifest["nodes"]):
+        if (
+            entry is None
+            or entry["name"] != message.name
+            or entry["producer"] != producer
+            or entry["dlc"] != message.length
+            or entry["cycle_ns"] != (message.cycle_time or 0) * 1_000_000
+            or producer not in manifest["nodes"]
+        ):
             raise ValueError(f"{message.name}: DBC and OMNeT++ manifest disagree")
         producers[message.frame_id] = producer
     return producers
@@ -76,14 +77,13 @@ class CarlaCanLockstepBridge:
             raise ValueError("fixed_delta must be positive")
         self.delta_t = fixed_delta
         self.controls = {
-            "throttle": min(1.0, max(0.0, throttle)),
-            "brake": min(1.0, max(0.0, brake)),
-            "steer": min(1.0, max(-1.0, steer)),
-            "reverse": False,
-            "hand_brake": False,
-            "manual_gear_shift": False,
-            "gear": 1,
+            control.attribute: control.fallback for control in CONTROL_SIGNALS.values()
         }
+        self.controls.update(
+            throttle=min(1.0, max(0.0, throttle)),
+            brake=min(1.0, max(0.0, brake)),
+            steer=min(1.0, max(-1.0, steer)),
+        )
         self.commands = self.controls.copy()
         self.db = cantools.database.load_file(str(dbc_path))
         self.message_producers = message_producers(self.db, dbc_path, manifest_path)
@@ -141,7 +141,6 @@ class CarlaCanLockstepBridge:
                 raise RuntimeError("Could not spawn the bridge vehicle at spawn point 0")
             self.owns_vehicle = True
 
-
     def setup_controls_window(self) -> None:
         if not self.controls_window:
             return
@@ -163,9 +162,9 @@ class CarlaCanLockstepBridge:
         self.commands["throttle"] = 0.35 if keys[pygame.K_w] or keys[pygame.K_UP] else 0.0
         self.commands["brake"] = 1.0 if keys[pygame.K_s] or keys[pygame.K_DOWN] else 0.0
         self.commands["steer"] = (
-            -0.6 if keys[pygame.K_a] or keys[pygame.K_LEFT]
-            else 0.6 if keys[pygame.K_d] or keys[pygame.K_RIGHT]
-            else 0.0
+            -0.6
+            if keys[pygame.K_a] or keys[pygame.K_LEFT]
+            else 0.6 if keys[pygame.K_d] or keys[pygame.K_RIGHT] else 0.0
         )
         self.commands["hand_brake"] = bool(keys[pygame.K_SPACE])
 
@@ -187,105 +186,49 @@ class CarlaCanLockstepBridge:
         pygame.display.flip()
 
     def _signal_values(self, message) -> dict:
-        values = {}
-        for signal in message.signals:
-            value = signal.initial
-            if value is None or not math.isfinite(float(value)):
-                value = 0
-            if signal.minimum is not None:
-                value = max(signal.minimum, value)
-            if signal.maximum is not None:
-                value = min(signal.maximum, value)
-            values[signal.name] = value
-
-        name = message.name
-        if name == "THROTTLE":
-            values["THROTTLE_signal"] = round(self.commands["throttle"] * 255)
-        elif name == "BRAKE":
-            values["BRAKE_signal"] = round(self.commands["brake"] * 255)
-        elif name == "STEER":
-            values["STEER_signal"] = round((self.commands["steer"] + 1.0) * 127.5)
-        elif name == "REVERSE":
-            values["REVERSE_signal"] = int(self.commands["reverse"])
-        elif name == "HAND_BRAKE":
-            values["HAND_BRAKE_signal"] = int(self.commands["hand_brake"])
-        elif name == "MANUAL_TRANSMISSION":
-            values["MANUAL_TRANSMISSION_signal"] = int(self.commands["manual_gear_shift"])
-        elif name == "GEAR":
-            values["GEAR_signal"] = self.commands["gear"]
-        elif name in {"GNSS", "IMU_ACCEL", "IMU_GYRO", "IMU_COMPASS"}:
-            # These values are sampled directly from the selected CARLA actor
-            # and map at the current synchronous snapshot.
-            if name == "GNSS":
-                geo = self.world.get_map().transform_to_geolocation(
-                    self.vehicle.get_location()
-                )
-                values.update(GNSS_LAT_signal=geo.latitude, GNSS_LON_signal=geo.longitude)
-            elif name == "IMU_ACCEL":
-                acceleration = self.vehicle.get_acceleration()
-                values.update(IMU_ACCEL_X_signal=acceleration.x,
-                              IMU_ACCEL_Y_signal=acceleration.y,
-                              IMU_ACCEL_Z_signal=acceleration.z)
-            elif name == "IMU_GYRO":
-                angular = self.vehicle.get_angular_velocity()
-                values.update(IMU_GYRO_X_signal=angular.x,
-                              IMU_GYRO_Y_signal=angular.y,
-                              IMU_GYRO_Z_signal=angular.z)
-            else:
-                yaw = self.vehicle.get_transform().rotation.yaw
-                values["IMU_COMPASS_signal"] = (yaw + 90.0) % 360.0
-
-            # CARLA's geolocation and dynamics can exceed the physical range
-            # declared in the DBC; bound values before cantools encodes them.
-            for signal in message.signals:
-                value = float(values[signal.name])
-                if not math.isfinite(value):
-                    value = 0.0
-                if signal.minimum is not None:
-                    value = max(signal.minimum, value)
-                if signal.maximum is not None:
-                    value = min(signal.maximum, value)
-                values[signal.name] = value
+        values = {signal.name: bounded_value(signal, signal.initial) for signal in message.signals}
+        if message.name in CONTROL_SIGNALS:
+            values[f"{message.name}_signal"] = CONTROL_SIGNALS[message.name].encode(self.commands)
+        elif message.name in TELEMETRY_MESSAGES:
+            values.update(telemetry_values(message.name, self.world, self.vehicle))
+            # Bound CARLA geolocation/dynamics before cantools encoding.
+            values = {
+                signal.name: bounded_value(signal, float(values[signal.name]))
+                for signal in message.signals
+            }
         return values
 
-
-
     def _apply_surviving_controls(self, sim_time: float) -> None:
-        # A missing frame expires after two DBC periods. This also makes a
-        # destroyed brake command fail safe after the last valid command ages out.
-        for message_name, can_id in CONTROL_IDS.items():
+        # Preserve the existing expiry policy: two DBC periods, at least one
+        # lockstep interval. This is not a new vehicle safety policy.
+        for binding in CONTROL_SIGNALS.values():
             try:
-                message = self.db.get_message_by_frame_id(can_id)
+                message = self.db.get_message_by_frame_id(binding.can_id)
             except KeyError:
                 continue
             cycle = (message.cycle_time or 100) / 1000.0
-            last_seen = self._last_control_time[can_id]
+            last_seen = self._last_control_time[binding.can_id]
             if last_seen is None or sim_time - last_seen > max(2 * cycle, self.delta_t):
-                if message_name == "THROTTLE":
-                    self.controls["throttle"] = 0.0
-                elif message_name == "BRAKE":
-                    self.controls["brake"] = 0.0
-                elif message_name == "STEER":
-                    self.controls["steer"] = 0.0
-                elif message_name == "REVERSE":
-                    self.controls["reverse"] = False
-                elif message_name == "HAND_BRAKE":
-                    self.controls["hand_brake"] = False
-                elif message_name == "MANUAL_TRANSMISSION":
-                    self.controls["manual_gear_shift"] = False
-                elif message_name == "GEAR":
-                    self.controls["gear"] = 1
+                self.controls[binding.attribute] = binding.fallback
 
         control = carla.VehicleControl()
-        control.throttle = self.controls["throttle"]
-        control.brake = self.controls["brake"]
-        control.steer = self.controls["steer"]
-        control.reverse = self.controls["reverse"]
-        control.hand_brake = self.controls["hand_brake"]
-        control.manual_gear_shift = self.controls["manual_gear_shift"]
-        control.gear = self.controls["gear"]
+        for attribute, value in self.controls.items():
+            setattr(control, attribute, value)
         self.vehicle.apply_control(control)
 
+    def update_spectator(self) -> None:
+        if not self.rendering:
+            return
+        transform = self.vehicle.get_transform()
+        forward = transform.get_forward_vector()
+        location = transform.location
+        camera = carla.Location(
+            x=location.x - 8 * forward.x,
+            y=location.y - 8 * forward.y,
+            z=location.z + 3,
+        )
+        rotation = carla.Rotation(pitch=-12, yaw=transform.rotation.yaw)
+        self.world.get_spectator().set_transform(carla.Transform(camera, rotation))
 
     def stop_omnet(self) -> None:
         if not self._clock_ready:
@@ -327,7 +270,15 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--brake", type=float, default=1.0)
     parser.add_argument("--steer", type=float, default=0.0)
     parser.add_argument("--timeout", type=float, default=30.0)
-    parser.add_argument("--rendering", action="store_true", help="enable CARLA rendering for camera sensors")
-    parser.add_argument("--controls-window", action="store_true", help="open a keyboard controls window (WASD/arrows, space)")
-    parser.add_argument("--max-ticks", type=int, default=None, help="stop after this many lockstep ticks")
+    parser.add_argument(
+        "--rendering", action="store_true", help="enable CARLA rendering for camera sensors"
+    )
+    parser.add_argument(
+        "--controls-window",
+        action="store_true",
+        help="open a keyboard controls window (WASD/arrows, space)",
+    )
+    parser.add_argument(
+        "--max-ticks", type=int, default=None, help="stop after this many lockstep ticks"
+    )
     return parser.parse_args()

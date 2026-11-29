@@ -9,7 +9,8 @@ Stages 3–6. This profile is a functional digital subset, not ISO certification
 
 Use one ideal shared bus, standard 11-bit Classical CAN data frames, DLC 0–8,
 and 2 microsecond bits by default. Dominant wins resolution. Controllers own
-receive progress, counters, error recovery and eligibility. The coordinator
+transmit streams/cursors, receive progress, counters and error recovery.
+The OMNeT++ adapter stores absolute eligibility times for suspension. The coordinator
 may store their logically separate FIFO queues in one container.
 
 The reference is [Bosch CAN Specification 2.0](https://tekeye.uk/downloads/can2spec.pdf),
@@ -62,6 +63,11 @@ bits until their recovery completes or eligible traffic starts.
   interventions are rejected; arbitrary pulse timing is outside this profile.
 
 ## Node transitions
+
+`CanNode` owns its transmit stream/cursor, receiver, counters, sample override
+and activity (idle, receiving, transmitting, recovering or detached). Activity
+is separate from active/passive/bus-off confinement. Sampling advances only
+that node's cursor; arbitration loss preserves receive progress.
 
 A node uses its own decoder during reception and its own `CanErrorRecovery`
 after detecting an error. It does not acknowledge or start another frame during

@@ -6,6 +6,19 @@ rules can be checked in a normal compiler environment.
 
 ## Public interface
 
+- `CanNode.h` / `.cc`: reusable per-ECU protocol object. It owns a serialized
+  transmit stream and cursor, receive parser, confinement counters, one-shot
+  sample override and error recovery. `sampleFrame` returns local observations;
+  the caller commits arbitration/error outcomes after sampling all participants.
+  `beginError` and `sampleRecovery` apply only that node's counter and activity
+  changes. Queue ownership, frame UIDs and absolute scheduling stay in the adapter.
+- `BitRun.h`: shared consecutive-bit bookkeeping for serialization, batch and
+  incremental reception, and passive observers. Each caller retains its own
+  protocol phase and chooses when stuffing applies.
+- `CanFormat.h`: shared logical-field reads, payload extraction, CRC comparison,
+  fixed-bit rules and field names. Batch validation and incremental signaling
+  still have separate timing responsibilities.
+- `CanPayload.h`: standard-frame hexadecimal parsing and rendering for adapters.
 - `CanFrame.h`: standard identifier, data frame, DLC 0–8, and payload bytes.
 - `CanCodec.h`: `CanCodec::serialize(frame)` returns a `WireFrame` with every
   sampled bit, field, logical bit index, and a `stuffed` marker. Dominant is
@@ -60,3 +73,23 @@ below 128 and returns it to 119 above that threshold. Error passive begins at
 128 and bus-off at TEC 256. The wrapper must apply the eight-bit suspend
 interval, stop bus-off nodes from transmitting, ACKing, and signaling errors,
 and classify which receivers detect each error event.
+
+## Node activity and review order
+
+Read `CanNode.h`, then `CanNode.cc`; use `CanController`, `CanReceiver` and
+`CanErrorRecovery` for the underlying rules. Activity is explicit:
+
+```text
+Idle -> Receiving -> Transmitting
+          ^               |
+          +-- arbitration loss
+Receiving / Transmitting -> Recovering -> Detached -> Receiving at next SOF
+Receiving / Transmitting -> Idle after completed intermission
+```
+
+Bus-off is a confinement state that blocks participation across activities.
+A node recovering through a healthy frame stays detached until the next SOF.
+`beginFrame` and `endFrame` are currently called by the coordinator; fully local
+bus admission and a unified sampling loop remain future work. Each node advances
+its own transmit cursor once per frame sample. Sampling another node or its
+recovery does not advance that cursor.

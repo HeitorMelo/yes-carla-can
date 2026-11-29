@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 import can
+import pytest
 
 from communication_surveillance import message_to_record, summarize_records, write_outputs
 
@@ -30,7 +31,7 @@ def test_summary_groups_frames_by_arbitration_id():
     assert summary["unique_can_ids"] == 2
     assert summary["error_frame_count"] == 1
     assert summary["by_can_id"]["0x100"]["count"] == 2
-    assert summary["by_can_id"]["0x100"]["mean_interarrival_seconds"] == 0.1
+    assert summary["by_can_id"]["0x100"]["mean_interarrival_seconds"] == pytest.approx(0.1)
 
 
 def test_write_outputs_creates_csv_and_json(tmp_path: Path):
