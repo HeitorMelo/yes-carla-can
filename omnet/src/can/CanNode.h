@@ -34,11 +34,13 @@ public:
 
     CanController& controller() { return controller_; }
     const CanController& controller() const { return controller_; }
+
     NodeActivity activity() const { return activity_; }
     bool transmitting() const { return activity_ == NodeActivity::Transmitting; }
     bool recovering() const { return activity_ == NodeActivity::Recovering; }
     bool hasError() const { return recovering() || activity_ == NodeActivity::Detached; }
     bool drivesErrorFlag() const { return recovering() && recovery_.drivesDominant(); }
+
     bool canAcknowledge() const;
     bool canOverrideSample() const;
 
@@ -48,6 +50,7 @@ public:
     void startTransmit(const CanFrame& frame);
     void loseArbitration();
     void endFrame();
+
     bool hasTransmitBit() const {
         return transmitting() && transmitCursor_ < transmitWire_.bits.size();
     }
@@ -57,6 +60,7 @@ public:
 
     NodeObservation sampleFrame(bool dominant, std::int64_t timeNs);
     void overrideNextSample(bool dominant);
+
     bool beginError(ErrorKind kind, bool transmitter);
     NodeRecoveryObservation sampleRecovery(bool dominant);
 
@@ -64,11 +68,14 @@ private:
     CanController controller_;
     CanReceiver receiver_;
     CanErrorRecovery recovery_;
+
     WireFrame transmitWire_;
     std::size_t transmitCursor_ = 0;
+
     NodeActivity activity_ = NodeActivity::Idle;
     bool failedAsTransmitter_ = false;
     bool deferredAck_ = false;
+
     bool hasSampleOverride_ = false;
     bool sampleOverride_ = false;
 };

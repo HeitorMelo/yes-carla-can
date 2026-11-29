@@ -27,53 +27,66 @@ public:
 
     RecoveryObservation sample(bool dominant) {
         RecoveryObservation result;
+
         switch (phase_) {
         case Phase::Ready:
             break;
+
         case Phase::Flag:
             if (activeFlag_ && !dominant)
                 throw std::runtime_error("unsupported recessive sample during active error flag");
+
             result.dominantDuringPassiveFlag = !activeFlag_ && dominant;
+
             if (activeFlag_ || count_ == 0 || dominant == previousDominant_)
                 ++count_;
             else
                 count_ = 1;
             previousDominant_ = dominant;
+
             if (count_ == 6) {
                 phase_ = Phase::Delimiter;
                 count_ = 0;
                 firstAfterFlag_ = true;
             }
             break;
+
         case Phase::Delimiter:
             result.dominantAfterFlag = firstAfterFlag_ && dominant;
             firstAfterFlag_ = false;
+
             if (count_ == 0 && dominant) {
                 if (++waitingDominant_ > 7)
                     throw std::runtime_error("unsupported extended dominant error flag overlap");
                 break;
             }
+
             if (dominant)
                 throw std::runtime_error("unsupported dominant bit in error delimiter");
+
             if (++count_ == 8) {
                 phase_ = Phase::Intermission;
                 count_ = 0;
             }
             break;
+
         case Phase::Intermission:
             if (dominant)
                 throw std::runtime_error("unsupported dominant bit during error intermission");
+
             if (++count_ == 3) {
                 phase_ = Phase::Ready;
                 result.complete = true;
             }
             break;
         }
+
         return result;
     }
 
 private:
     enum class Phase { Ready, Flag, Delimiter, Intermission };
+
     Phase phase_ = Phase::Ready;
     bool activeFlag_ = false;
     bool previousDominant_ = false;

@@ -38,9 +38,11 @@ void appendStuffedBits(WireFrame& wire, const std::vector<SourceBit>& bits, std:
     for (std::size_t i = 0; i < bits.size(); ++i) {
         if (i == crcStart)
             wire.crc_start = wire.bits.size();
+
         const auto& bit = bits[i];
         appendWireBit(wire, bit.value, bit.field, bit.logicalIndex);
         run.observe(bit.value);
+
         if (run.stuffDue()) {
             const bool stuffedValue = !run.previous();
             appendWireBit(wire, stuffedValue, bit.field, -1, true);
@@ -69,6 +71,7 @@ std::uint16_t CanCodec::crc15(const std::vector<bool>& bits) {
         if (feedback)
             crc ^= CrcPolynomial;
     }
+
     return crc;
 }
 
@@ -85,12 +88,15 @@ WireFrame CanCodec::serialize(const CanFrame& frame) {
     appendField(bits, 0, 1, Field::Arbitration); // RTR
     appendField(bits, 0, 2, Field::Control);     // IDE and r0
     appendField(bits, frame.dlc, 4, Field::Control);
+
     for (unsigned byte = 0; byte < frame.dlc; ++byte)
         appendField(bits, frame.data[byte], 8, Field::Data);
 
     for (const auto& bit : bits)
         wire.unstuffed_crc_input.push_back(bit.value);
+
     wire.crc = crc15(wire.unstuffed_crc_input);
+
     const auto crcStart = bits.size();
     appendField(bits, wire.crc, format::CrcBits, Field::CRC);
     appendStuffedBits(wire, bits, crcStart);
@@ -103,6 +109,7 @@ WireFrame CanCodec::serialize(const CanFrame& frame) {
         appendWireBit(wire, true, Field::EOF_Field, i);
     for (int i = 0; i < 3; ++i)
         appendWireBit(wire, true, Field::Intermission, i);
+
     return wire;
 }
 
@@ -125,14 +132,17 @@ DecodeResult CanCodec::decodeBusBits(const std::vector<bool>& busDominant, bool 
         const bool logicalOne = readLogicalBit(busDominant, wireIndex++);
         logicalBits.push_back(logicalOne);
         run.observe(logicalOne);
+
         if (run.stuffDue()) {
             if (wireIndex >= busDominant.size()) {
                 return decodeFailure(result, DecodeStatus::Truncated);
             }
+
             const bool stuffedBit = readLogicalBit(busDominant, wireIndex);
             if (!run.acceptStuff(stuffedBit)) {
                 return decodeFailure(result, DecodeStatus::StuffError, wireIndex);
             }
+
             ++wireIndex;
         }
 
@@ -141,6 +151,7 @@ DecodeResult CanCodec::decodeBusBits(const std::vector<bool>& busDominant, bool 
             if (dlc > 8) {
                 return decodeFailure(result, DecodeStatus::FormError, wireIndex);
             }
+
             protectedLength = format::HeaderBits + dlc * 8;
             expectedLength = protectedLength + format::CrcBits;
         }
@@ -149,6 +160,7 @@ DecodeResult CanCodec::decodeBusBits(const std::vector<bool>& busDominant, bool 
     if (logicalBits[0]) {
         return decodeFailure(result, DecodeStatus::FormError, 0);
     }
+
     // RTR and IDE must match the supported standard-data format. Reserved r0
     // is accepted at either polarity and remains part of the CRC input.
     if (logicalBits[12] || logicalBits[13]) {
@@ -167,6 +179,7 @@ DecodeResult CanCodec::decodeBusBits(const std::vector<bool>& busDominant, bool 
                                                                     : DecodeStatus::ExtraBits;
         return result;
     }
+
     const auto ackIndex = wireIndex + 1;
     for (; wireIndex < busDominant.size(); ++wireIndex) {
         const bool isAck = requireAck && wireIndex == ackIndex;

@@ -21,11 +21,13 @@ public:
     ObservedBit sample(bool dominant) {
         if (invalid_)
             return invalidBit();
+
         const bool value = !dominant;
 
         if (!started_) {
             if (!dominant)
                 return invalidBit();
+
             started_ = true;
         }
 
@@ -33,13 +35,16 @@ public:
             ObservedBit result;
             result.field = previousField_;
             result.stuffed = true;
+
             if (!bitRun_.acceptStuff(value))
                 return invalidBit(result);
+
             return result;
         }
 
         if (logicalCount_ >= protectedLength_)
             return sampleTrailer();
+
         return sampleProtected(value);
     }
 
@@ -53,12 +58,14 @@ private:
     ObservedBit invalidBit(ObservedBit result = {}) {
         invalid_ = true;
         result.valid = false;
+
         return result;
     }
 
     ObservedBit sampleTrailer() {
         ObservedBit result;
         const unsigned position = trailingCount_++;
+
         if (position == 0) {
             result.field = "CRC_Delimiter";
             result.logicalIndex = 0;
@@ -77,6 +84,7 @@ private:
         } else {
             return invalidBit(result);
         }
+
         return result;
     }
 
@@ -95,19 +103,23 @@ private:
             result.field = "Data";
         else
             result.field = "CRC";
+
         result.logicalIndex = static_cast<int>(index >= crcStart ? index - crcStart : index);
 
         if (index >= 1 && index <= 11) {
             id_ = static_cast<std::uint16_t>((id_ << 1) | value);
         }
+
         // RTR and IDE remain unsupported; receivers accept either reserved r0 value.
         if (index >= 12 && index <= 13 && value)
             invalid_ = true;
+
         if (index >= 15 && index <= 18) {
             dlc_ = (dlc_ << 1) | static_cast<unsigned>(value);
             if (index == 18) {
                 if (dlc_ > 8)
                     invalid_ = true;
+
                 protectedLength_ = headerBits + dlc_ * 8 + crcBits;
             }
         }
@@ -115,6 +127,7 @@ private:
         bitRun_.observe(value);
         previousField_ = result.field;
         result.valid = !invalid_;
+
         return result;
     }
 

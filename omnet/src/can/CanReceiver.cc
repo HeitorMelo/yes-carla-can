@@ -4,6 +4,7 @@
 #include <vector>
 
 namespace canlab {
+
 ReceiveSampleResult CanReceiver::result(ReceiveEvent event, DecodeStatus status,
                                         std::size_t wireIndex, std::int64_t timeNs) const {
     ReceiveSampleResult value;
@@ -19,6 +20,7 @@ ReceiveSampleResult CanReceiver::result(ReceiveEvent event, DecodeStatus status,
             value.frame = format::decodeFrame(logicalBits_);
         }
     }
+
     return value;
 }
 
@@ -45,6 +47,7 @@ ReceiveSampleResult CanReceiver::sample(bool busDominant, std::int64_t timeNs) {
         if (!busDominant) {
             return result(ReceiveEvent::None, DecodeStatus::NeedMore, frameWireIndex_, timeNs);
         }
+
         reset(); // A new dominant bit after EOF/intermission starts the next frame.
     }
 
@@ -73,6 +76,7 @@ ReceiveSampleResult CanReceiver::sample(bool busDominant, std::int64_t timeNs) {
             if (logicalBits_.size() == expectedCrcBits_) {
                 return finishRaw(wireIndex, timeNs);
             }
+
             return result(ReceiveEvent::None, DecodeStatus::NeedMore, wireIndex, timeNs);
         }
 
@@ -86,6 +90,7 @@ ReceiveSampleResult CanReceiver::sample(bool busDominant, std::int64_t timeNs) {
             if (dlc > 8) {
                 return fail(DecodeStatus::FormError, wireIndex, timeNs);
             }
+
             protectedLength_ = format::HeaderBits + dlc * 8;
             expectedCrcBits_ = protectedLength_ + format::CrcBits;
         }
@@ -93,6 +98,7 @@ ReceiveSampleResult CanReceiver::sample(bool busDominant, std::int64_t timeNs) {
         if (logicalBits_.size() == expectedCrcBits_ && !bitRun_.stuffDue()) {
             return finishRaw(wireIndex, timeNs);
         }
+
         return result(ReceiveEvent::None, DecodeStatus::NeedMore, wireIndex, timeNs);
     }
 
@@ -100,6 +106,7 @@ ReceiveSampleResult CanReceiver::sample(bool busDominant, std::int64_t timeNs) {
         if (!logicalOne) {
             return fail(DecodeStatus::FormError, wireIndex, timeNs);
         }
+
         ackEligible_ = !crcError_;
         phase_ = Phase::ACK;
         return result(ackEligible_ ? ReceiveEvent::AckEligible : ReceiveEvent::None,
@@ -109,6 +116,7 @@ ReceiveSampleResult CanReceiver::sample(bool busDominant, std::int64_t timeNs) {
     case Phase::ACK:
         // The ACK slot is shared. No ACK from another node is not a receive error.
         phase_ = Phase::ACK_Delimiter;
+
         return result(ReceiveEvent::None, DecodeStatus::NeedMore, wireIndex, timeNs);
 
     case Phase::ACK_Delimiter:
@@ -118,18 +126,22 @@ ReceiveSampleResult CanReceiver::sample(bool busDominant, std::int64_t timeNs) {
         if (crcError_) {
             return fail(DecodeStatus::CRCError, wireIndex, timeNs);
         }
+
         phase_ = Phase::EOF_Field;
         eofBitsRemaining_ = 7;
+
         return result(ReceiveEvent::None, DecodeStatus::NeedMore, wireIndex, timeNs);
 
     case Phase::EOF_Field:
         if (!logicalOne) {
             return fail(DecodeStatus::FormError, wireIndex, timeNs);
         }
+
         if (--eofBitsRemaining_ == 0) {
             phase_ = Phase::Complete;
             return result(ReceiveEvent::FrameComplete, DecodeStatus::Valid, wireIndex, timeNs);
         }
+
         return result(ReceiveEvent::None, DecodeStatus::NeedMore, wireIndex, timeNs);
 
     case Phase::Idle:
@@ -147,6 +159,7 @@ void CanReceiver::reset() {
     frameWireIndex_ = 0;
     protectedLength_ = format::HeaderBits;
     expectedCrcBits_ = format::HeaderBits + format::CrcBits;
+
     bitRun_ = BitRun{};
     eofBitsRemaining_ = 0;
     ackEligible_ = false;

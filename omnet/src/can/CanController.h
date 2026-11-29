@@ -12,6 +12,7 @@ enum class TxObservation { Match, ArbitrationLost, BitError, AckError };
 struct TransmitErrorContext {
     // True if a dominant bit was observed while the node sent its passive flag.
     bool dominantDuringPassiveErrorFlag = false;
+
     // Bosch fault-confinement exception for a specific arbitration stuff error.
     bool arbitrationStuffException = false;
 };
@@ -20,6 +21,7 @@ struct ReceiveErrorContext {
     // A bit error while sending an active error or overload flag increments REC
     // by eight; it is not the ordinary +1 receiver error case.
     bool bitErrorDuringActiveErrorFlag = false;
+
     // Dominant as the first bit after an error flag adds eight to REC.
     bool dominantFirstBitAfterErrorFlag = false;
 };
@@ -30,9 +32,11 @@ public:
         if (tec > 256 || rec > 255)
             throw std::invalid_argument("initial TEC/REC outside model range");
     }
+
     unsigned tec() const { return tec_; }
     unsigned rec() const { return rec_; }
     ControllerState state() const;
+
     bool mayTransmit() const { return state() != ControllerState::BusOff; }
     bool mayAcknowledge() const { return state() != ControllerState::BusOff; }
     bool emitsActiveErrorFlag() const { return state() == ControllerState::ErrorActive; }

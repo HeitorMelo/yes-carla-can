@@ -17,6 +17,7 @@ public:
     bool acceptStuff(bool logicalOne) {
         if (logicalOne == previous_)
             return false;
+
         observe(logicalOne);
         return true;
     }

@@ -11,8 +11,10 @@ inline constexpr std::size_t CrcBits = 15;
 // supported header before reading fields or constructing a payload.
 inline unsigned readBits(const std::vector<bool>& bits, std::size_t start, unsigned width) {
     unsigned value = 0;
+
     for (unsigned bit = 0; bit < width; ++bit)
         value = (value << 1) | static_cast<unsigned>(bits[start + bit]);
+
     return value;
 }
 
@@ -24,8 +26,10 @@ inline CanFrame decodeFrame(const std::vector<bool>& bits) {
     CanFrame frame;
     frame.id = static_cast<std::uint16_t>(readBits(bits, 1, 11));
     frame.dlc = static_cast<std::uint8_t>(dataLength(bits));
+
     for (unsigned byte = 0; byte < frame.dlc; ++byte)
         frame.data[byte] = static_cast<std::uint8_t>(readBits(bits, HeaderBits + byte * 8, 8));
+
     return frame;
 }
 
@@ -62,6 +66,7 @@ inline const char* fieldName(Field field) {
     case Field::Intermission:
         return "Intermission";
     }
+
     return "Unknown";
 }
 

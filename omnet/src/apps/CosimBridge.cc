@@ -45,8 +45,10 @@ void CosimBridge::submitFrame(const std::string& line) {
     std::istringstream input(line);
     std::string ecu, hex;
     long id;
+
     if (!(input >> ecu >> id >> hex) || id < 0 || id > 0x7ff)
         throw cRuntimeError("Invalid frame");
+
     if (ecu != "Powertrain_ECU" && ecu != "Chassis_ECU" && ecu != "ADAS_ECU" && ecu != "Body_ECU")
         throw cRuntimeError("Invalid ECU");
 
@@ -56,10 +58,12 @@ void CosimBridge::submitFrame(const std::string& line) {
     } catch (const std::invalid_argument& error) {
         throw cRuntimeError("Invalid frame: %s", error.what());
     }
+
     auto* event = frameEvent("cosimTx", "tx_request", frame);
     event->setEcu(ecu.c_str());
     const auto uid = ecu + ':' + std::to_string(sequence++);
     event->setFrameUid(uid.c_str());
+
     send(event, "tx");
 }
 
@@ -72,6 +76,7 @@ void CosimBridge::receiveStep() {
     std::istringstream input(std::string(buffer, length));
     std::string line;
     std::getline(input, line);
+
     if (line == "STOP") {
         reply("BYE");
         endSimulation();
@@ -81,12 +86,15 @@ void CosimBridge::receiveStep() {
     std::istringstream header(line);
     std::string command;
     long long target;
+
     if (!(header >> command >> target) || command != "STEP" ||
         SimTime(target, SIMTIME_NS) <= simTime())
         throw cRuntimeError("Invalid step header");
+
     while (std::getline(input, line))
         if (!line.empty())
             submitFrame(line);
+
     scheduleAt(SimTime(target, SIMTIME_NS), barrier);
 }
 
@@ -94,16 +102,19 @@ void CosimBridge::recordDelivery(CanEvent* message) {
     std::unique_ptr<CanEvent> event(message);
     if (std::string(event->getEventType()) != "rx_delivery")
         throw cRuntimeError("Expected delivery");
+
     deliveries << event->getCanId() << ' ' << payloadHex(eventFrame(*event)) << '\n';
 }
 
 void CosimBridge::initialize() {
     context = zmq_ctx_new();
     socket = zmq_socket(context, ZMQ_REP);
+
     const int linger = 0;
     zmq_setsockopt(socket, ZMQ_LINGER, &linger, sizeof(linger));
     if (zmq_bind(socket, par("endpoint").stringValue()))
         throw cRuntimeError("Cannot bind ZMQ endpoint");
+
     barrier = new cMessage("step");
     barrier->setSchedulingPriority(SHRT_MAX);
     scheduleAt(SIMTIME_ZERO, barrier);
@@ -114,17 +125,20 @@ void CosimBridge::handleMessage(cMessage* message) {
         recordDelivery(check_and_cast<CanEvent*>(message));
         return;
     }
+
     if (simTime() != SIMTIME_ZERO) {
         reply("OK\n" + deliveries.str());
         deliveries.str("");
         deliveries.clear();
     }
+
     receiveStep();
 }
 
 void CosimBridge::finish() {
     cancelAndDelete(barrier);
     barrier = nullptr;
+
     if (socket)
         zmq_close(socket);
     if (context)

@@ -25,11 +25,13 @@ private:
         std::string uid;
         unsigned attempt = 0;
     };
+
     struct ReceiverError {
         std::string ecu;
         DecodeStatus status = DecodeStatus::NeedMore;
         size_t bit = 0;
     };
+
     using NodeSamples = std::unordered_map<std::string, NodeObservation>;
 
     // Protocol state is reusable; only adapter metadata and absolute timing
@@ -39,6 +41,7 @@ private:
         PendingFrame recoveryFrame;
         omnetpp::simtime_t eligibleAt = SIMTIME_ZERO;
     };
+
     enum SelfKind {
         StartBus = 1,
         BeginBit = 2,

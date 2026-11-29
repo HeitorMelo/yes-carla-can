@@ -38,6 +38,7 @@ void ActuatorGateway::handleMessage(cMessage* message) {
         throw cRuntimeError("ActuatorGateway accepts only validated bus deliveries");
 
     emit(registerSignal("actuatorUpdate"), static_cast<long>(event->getCanId()));
+
     if (event->getCanId() == BRAKE_CAN_ID) {
         lastBrakeDelivery = simTime();
         writeFreshness("fresh", SIMTIME_ZERO);
@@ -59,6 +60,7 @@ void ActuatorGateway::writeFreshness(const char* state, simtime_t age) {
 void ActuatorGateway::finish() {
     cancelAndDelete(freshnessTimer);
     freshnessTimer = nullptr;
+
     freshness.close();
 }
 

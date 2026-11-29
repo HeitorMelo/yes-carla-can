@@ -16,10 +16,12 @@ void CanBusModule::beginBit() {
         finishFrame();
         return;
     }
+
     attackDominant = attackNextBit;
     attackNextBit = false;
     bitStartTime = simTime();
     event->setKind(ResolveBit);
+
     // A wire observer acts on prior samples before this sampling event.
     scheduleAt(simTime() + SimTime(1, SIMTIME_NS), event);
 }
@@ -33,6 +35,7 @@ void CanBusModule::resolveBit() {
     const auto bitIndex = sampledBusBits.size();
     const auto bit = nodes.at(contenders.front().ecu).can.transmitBit();
     const bool isAckSlot = bit.field == Field::ACK;
+
     std::vector<Drive> drives;
     drives.reserve(contenders.size() + 2);
     for (size_t i = 0; i < contenders.size(); ++i)
@@ -43,11 +46,13 @@ void CanBusModule::resolveBit() {
     if (isAckSlot)
         drives.push_back(Drive{static_cast<unsigned>(contenders.size() + 1), ack});
     drives.push_back(Drive{static_cast<unsigned>(contenders.size() + 2), attackDominant});
+
     const auto resolution = CanBus::resolve(drives);
     sampledBusBits.push_back(resolution.dominant);
     if (attackDominant)
         writeTrace("attack_drive", "dominant_override", static_cast<int>(bitIndex),
                    format::fieldName(bit.field));
+
     sendWireObservation("wire_sample", resolution.dominant);
 
     // Each receiver and transmitter interprets the same sample using its own
@@ -97,17 +102,22 @@ void CanBusModule::resolveBit() {
         failAttempt(reason, errorTransmitters, format::fieldName(bit.field), errors);
         return;
     }
+
     commitReceivers(samples);
+
     for (const auto index : arbitrationLosers) {
         const auto& contender = contenders[index];
         const auto& ctl = controller(contender.ecu);
         writeTrace("arbitration_lost", "recessive_vs_dominant", static_cast<int>(bitIndex),
                    format::fieldName(bit.field), ctl.tec(), ctl.rec(), &contender);
+
         nodes.at(contender.ecu).can.loseArbitration();
         requeueHead(contender);
     }
+
     for (auto it = arbitrationLosers.rbegin(); it != arbitrationLosers.rend(); ++it)
         contenders.erase(contenders.begin() + *it);
+
     if (contenders.empty())
         throw cRuntimeError("all CAN transmitters lost arbitration on a resolved bus bit");
 
@@ -116,6 +126,7 @@ void CanBusModule::resolveBit() {
     if (bit.field == Field::EOF_Field && transmitter.hasTransmitBit() &&
         transmitter.transmitBit().field == Field::Intermission)
         deliverFrame();
+
     event->setKind(BeginBit);
     scheduleAt(bitStartTime + bitDuration, event);
 }
@@ -124,15 +135,18 @@ void CanBusModule::finishFrame() {
     validateResolvedFrame(true);
     if (!deliveredFrame)
         throw cRuntimeError("valid frame ended without an EOF completion event");
+
     const auto& txController = controller(active.ecu);
     writeTrace("frame_wire", "resolved_samples_complete", -1, "", txController.tec(),
                txController.rec());
+
     for (const auto& ecu : nodeNames)
         nodes.at(ecu).can.endFrame();
     contenders.clear();
     busy = false;
     attackNextBit = false;
     sendWireObservation("wire_idle");
+
     // Admission always runs after same-time releases, even if the queue is
     // empty now. A request arriving on this boundary must not miss it.
     scheduleBusStart(simTime());
@@ -161,9 +175,11 @@ void CanBusModule::handleSampleOverride(CanEvent* message) {
         throw cRuntimeError(
             "sample_override requires one eligible node and a pending frame sample");
     }
+
     auto& node = nodes.at(ecu).can;
     const bool dominant = fault->getDominant();
     node.overrideNextSample(dominant);
+
     PendingFrame record = active;
     record.ecu = ecu;
     writeTrace("sample_override", dominant ? "dominant" : "recessive", -1, "",
@@ -190,6 +206,7 @@ void CanBusModule::handleMessage(cMessage* message) {
         }
         return;
     }
+
     switch (message->getKind()) {
     case StartBus:
         beginAttempt();
@@ -231,6 +248,7 @@ void CanBusModule::handleMessage(cMessage* message) {
 void CanBusModule::finish() {
     if (event)
         cancelAndDelete(event);
+
     event = nullptr;
     if (trace.is_open())
         trace.close();

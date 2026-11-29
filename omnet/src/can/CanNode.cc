@@ -17,6 +17,7 @@ bool CanNode::canOverrideSample() const {
 void CanNode::beginFrame() {
     if (recovering())
         return;
+
     receiver_.reset();
     hasSampleOverride_ = false;
     activity_ = controller_.mayAcknowledge() ? NodeActivity::Receiving : NodeActivity::Idle;
@@ -25,6 +26,7 @@ void CanNode::beginFrame() {
 void CanNode::startTransmit(const CanFrame& frame) {
     if (activity_ != NodeActivity::Receiving || !controller_.mayTransmit())
         throw std::logic_error("CAN node cannot start transmission in its current activity");
+
     transmitWire_ = CanCodec::serialize(frame);
     transmitCursor_ = 0;
     activity_ = NodeActivity::Transmitting;
@@ -44,12 +46,14 @@ void CanNode::endFrame() {
 const Bit& CanNode::transmitBit() const {
     if (!hasTransmitBit())
         throw std::logic_error("CAN node has no pending transmit bit");
+
     return transmitWire_.bits[transmitCursor_];
 }
 
 void CanNode::overrideNextSample(bool dominant) {
     if (!canOverrideSample())
         throw std::logic_error("CAN node cannot override its next sample");
+
     hasSampleOverride_ = true;
     sampleOverride_ = dominant;
 }
@@ -62,12 +66,14 @@ NodeObservation CanNode::sampleFrame(bool dominant, std::int64_t timeNs) {
     const bool observed = hasSampleOverride_ ? sampleOverride_ : dominant;
     hasSampleOverride_ = false;
     const auto received = receiver_.sample(observed, timeNs);
+
     if (transmitting()) {
         result.transmitted = controller_.observeTransmitBit(transmitBit(), observed);
         ++transmitCursor_;
     } else {
         result.received = received;
     }
+
     return result;
 }
 
@@ -79,6 +85,7 @@ bool CanNode::beginError(ErrorKind kind, bool transmitter) {
     failedAsTransmitter_ = transmitter;
     deferredAck_ = transmitter && kind == ErrorKind::Ack &&
                    controller_.state() == ControllerState::ErrorPassive;
+
     if (transmitter)
         controller_.transmitError(kind);
     else
@@ -91,6 +98,7 @@ bool CanNode::beginError(ErrorKind kind, bool transmitter) {
         recovery_.start(activeFlag);
         activity_ = NodeActivity::Recovering;
     }
+
     return activeFlag;
 }
 
@@ -102,12 +110,15 @@ NodeRecoveryObservation CanNode::sampleRecovery(bool dominant) {
     const auto observed = recovery_.sample(dominant);
     result.tecBefore = controller_.tec();
     result.recBefore = controller_.rec();
+
     result.ackCounterChanged = deferredAck_ && observed.dominantDuringPassiveFlag;
     result.receiveCounterChanged = !failedAsTransmitter_ && observed.dominantAfterFlag;
+
     if (result.ackCounterChanged) {
         controller_.transmitError(ErrorKind::Ack, TransmitErrorContext{true, false});
         deferredAck_ = false;
     }
+
     if (result.receiveCounterChanged)
         controller_.receiveError(ErrorKind::Bit, ReceiveErrorContext{false, true});
 
@@ -118,6 +129,7 @@ NodeRecoveryObservation CanNode::sampleRecovery(bool dominant) {
         result.suspendBits = failedAsTransmitter_ ? controller_.suspendTransmissionBits() : 0;
         activity_ = NodeActivity::Detached;
     }
+
     return result;
 }
 

@@ -52,6 +52,7 @@ void SyntheticEcuApp::parseFrameSpecs(const char* raw) {
             if (fields[4].size() != 2 * dlc)
                 throw cRuntimeError("%s CAN ID 0x%03lx payload length does not match DLC",
                                     ecuName.c_str(), id);
+
             spec.frame = parseHexFrame(id, fields[4]);
         } catch (const cRuntimeError&) {
             throw;
@@ -90,6 +91,7 @@ void SyntheticEcuApp::initialize() {
 void SyntheticEcuApp::releaseFrame(FrameSpec& spec) {
     auto* event = frameEvent("applicationRelease", "tx_request", spec.frame);
     event->setEcu(ecuName.c_str());
+
     std::ostringstream uid;
     uid << ecuName << ':' << std::hex << spec.frame.id << ':' << std::dec << spec.sequence++;
     event->setFrameUid(uid.str().c_str());
@@ -110,6 +112,7 @@ void SyntheticEcuApp::handleMessage(cMessage* message) {
     const auto timer = std::find(releaseTimers.begin(), releaseTimers.end(), message);
     if (timer == releaseTimers.end())
         throw cRuntimeError("%s received an unexpected message", ecuName.c_str());
+
     const auto index = static_cast<size_t>(timer - releaseTimers.begin());
     auto& spec = frames[index];
     releaseFrame(spec);
@@ -131,6 +134,7 @@ void SyntheticEcuApp::finish() {
         if (timer)
             cancelAndDelete(timer);
     }
+
     releaseTimers.clear();
 }
 

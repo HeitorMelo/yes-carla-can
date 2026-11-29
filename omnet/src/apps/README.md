@@ -87,7 +87,12 @@ uses only the passive network profiles in `omnetpp.ini`.
 ## Formatting and shared conversions
 
 The C++ style is recorded in `omnet/.clang-format`: four-space indentation,
-100-column lines and separate control-flow statements. Generated `CanEvent_m`
+100-column lines and separate control-flow statements. Use a single blank line
+between validation, decoding, state updates, output and scheduling. Keep each
+guard with its return/throw, and keep declarations for one operation together.
+Trace writers group run metadata, frame data, event details and counters into
+separate append statements. Clang-format preserves these manually chosen
+boundaries; it cannot choose logical groups itself. Generated `CanEvent_m`
 files are excluded from manual formatting.
 
 `CanMessages.h` copies frame fields once for applications, delivery and the

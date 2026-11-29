@@ -7,3 +7,6 @@ BreakBeforeBraces: Attach
 AllowShortFunctionsOnASingleLine: InlineOnly
 AllowShortIfStatementsOnASingleLine: Never
 AllowShortLoopsOnASingleLine: false
+# Keep the single blank lines chosen to separate logical operations.
+MaxEmptyLinesToKeep: 1
+KeepEmptyLinesAtTheStartOfBlocks: false

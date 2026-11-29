@@ -19,19 +19,23 @@ bool CanBusModule::acknowledgementPresent() const {
 
 CanBusModule::NodeSamples CanBusModule::sampleNodes(bool dominant) {
     NodeSamples samples;
+
     for (const auto& ecu : nodeNames)
         samples.emplace(ecu, nodes.at(ecu).can.sampleFrame(dominant, simTime().inUnit(SIMTIME_NS)));
+
     return samples;
 }
 
 std::vector<CanBusModule::ReceiverError>
 CanBusModule::receiverErrors(const NodeSamples& samples) const {
     std::vector<ReceiverError> errors;
+
     for (const auto& ecu : nodeNames) {
         const auto& received = samples.at(ecu).received;
         if (received.event == ReceiveEvent::ErrorDetected)
             errors.push_back({ecu, received.status, received.wireBitIndex});
     }
+
     return errors;
 }
 
@@ -40,6 +44,7 @@ void CanBusModule::commitReceivers(const NodeSamples& samples) {
         const auto& received = samples.at(ecu).received;
         if (received.event != ReceiveEvent::FrameComplete)
             continue;
+
         auto& ctl = controller(ecu);
         const auto beforeTec = ctl.tec();
         const auto beforeRec = ctl.rec();
@@ -54,6 +59,7 @@ void CanBusModule::commitReceivers(const NodeSamples& samples) {
         if (ecu == "ActuatorGateway")
             writeTrace("actuator_update", "incremental_frame_complete", bit, "EOF", beforeTec,
                        beforeRec, &record);
+
         for (size_t gate = 0; gate < receiverNames.size(); ++gate)
             if (receiverNames[gate] == ecu)
                 sendDelivery(static_cast<int>(gate), received.frame);
@@ -70,23 +76,29 @@ void CanBusModule::sampleRecoveries(bool dominant) {
         auto& node = nodes.at(ecu);
         if (!node.can.recovering())
             continue;
+
         NodeRecoveryObservation observed;
         try {
             observed = node.can.sampleRecovery(dominant);
         } catch (const std::runtime_error& error) {
             throw cRuntimeError("ECU %s: %s", ecu.c_str(), error.what());
         }
+
         if (observed.ackCounterChanged)
             writeTrace("ack_counter_context", "dominant_during_passive_flag", -1, "ErrorFlag",
                        observed.tecBefore, observed.recBefore, &node.recoveryFrame);
+
         if (observed.receiveCounterChanged)
             writeTrace("receiver_error_context", "dominant_first_bit_after_flag", -1,
                        "ErrorDelimiter", observed.tecBefore, observed.recBefore,
                        &node.recoveryFrame);
+
         if (!observed.complete)
             continue;
+
         if (observed.suspendBits)
             node.eligibleAt = bitStartTime + bitDuration * (1 + observed.suspendBits);
+
         const auto& ctl = node.can.controller();
         writeTrace("node_recovered", "delimiter_and_intermission_complete", -1, "Intermission",
                    ctl.tec(), ctl.rec(), &node.recoveryFrame);
@@ -96,16 +108,20 @@ void CanBusModule::sampleRecoveries(bool dominant) {
 void CanBusModule::deliverFrame() {
     validateResolvedFrame(false);
     deliveredFrame = true;
+
     for (const auto& contender : contenders) {
         auto& ctl = controller(contender.ecu);
         const auto beforeTec = ctl.tec();
         const auto beforeRec = ctl.rec();
         ctl.successfulTransmit();
+
         if (ctl.state() == ControllerState::ErrorPassive)
             nodes.at(contender.ecu).eligibleAt = bitStartTime + bitDuration * 12;
+
         writeTrace("tx_success", "valid_frame_complete", -1, "EOF", beforeTec, beforeRec,
                    &contender);
     }
+
     active = contenders.front();
 }
 
@@ -114,6 +130,7 @@ void CanBusModule::sendDelivery(int gateIndex, const CanFrame& receivedFrame) {
     delivery->setEcu(active.ecu.c_str()); // trace provenance, not wire authentication
     delivery->setFrameUid(active.uid.c_str());
     delivery->setAttempt(static_cast<int>(active.attempt));
+
     send(delivery, "rxOut", gateIndex);
 }
 
