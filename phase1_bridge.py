@@ -11,11 +11,13 @@ from can_cosim import NANOSECONDS, ReleaseSchedule, nanoseconds, step_request, s
 
 
 class Phase1Bridge(CarlaCanLockstepBridge):
+    endpoint = "tcp://127.0.0.1:5557"
+
     def setup_sockets(self):
         self.sync.setsockopt(zmq.LINGER, 0)
         for option in (zmq.RCVTIMEO, zmq.SNDTIMEO):
             self.sync.setsockopt(option, int(self.timeout * 1000))
-        self.sync.connect("tcp://127.0.0.1:5557")
+        self.sync.connect(self.endpoint)
         self._clock_ready = True
 
     def setup_timing(self):
@@ -56,12 +58,15 @@ class Phase1Bridge(CarlaCanLockstepBridge):
         if delivery.can_id in self._last_control_ns:
             self._last_control_ns[delivery.can_id] = delivery.accepted_ns
 
+    def frame_releases(self, now_ns, target_ns):
+        return self.releases.through(
+            target_ns, lambda message: message.encode(self._signal_values(message))
+        )
+
     def step(self, now_ns, target_ns):
         if now_ns != self.network_ns:
             raise ValueError("CARLA and network windows must be contiguous")
-        frames = self.releases.through(
-            target_ns, lambda message: message.encode(self._signal_values(message))
-        )
+        frames = self.frame_releases(now_ns, target_ns)
         self.sync.send_string(step_request(now_ns, target_ns, frames))
         deliveries = step_response(self.sync.recv_string(), now_ns, target_ns)
         for delivery in deliveries:

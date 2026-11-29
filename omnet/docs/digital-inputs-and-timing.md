@@ -5,9 +5,9 @@
 Review step 5 and the timing implementation are complete for the selected
 whole-bit model. The five-point audit below ties the protocol work to the
 vehicle boundary. Native simulation and the production Python/native pipeline
-are checked. **Live CARLA verification is deferred at the user's request for
-execution on another computer.** The pipeline check explicitly uses a
-deterministic world; it does not validate CARLA physics or runtime performance.
+are checked. A user-supplied live CARLA log from another computer also passes
+the 500-tick timing smoke check below. Dynamic control response, stale-input
+fallback and runtime performance remain unverified by that log.
 
 ## Five-point audit
 
@@ -161,10 +161,15 @@ python3 -m pytest -q tests
 The two transport checks need local sockets and pyzmq; the production pipeline
 check also uses the project's CARLA Python SDK and cantools, with an explicit
 world double. Build dependencies are unchanged. Generated evidence stays in
-ignored `results/` directories. A real server run is still required before
-claiming vehicle runtime or performance validation.
+ignored `results/` directories. The live smoke check below complements these
+checks; representative dynamics and wall-clock measurements are still required
+before broader vehicle or performance claims.
 
-### Live CARLA check on another computer — deferred
+### Live CARLA check on another computer
+
+For a more complete automated run, use the
+[16-second live check](live-carla-check.md). It starts the native bridge itself,
+varies commands, checks freshness fallback and records wall-clock RTF.
 
 Use the same checkout, build OMNeT++, and install the CARLA Python SDK matching
 that computer's server, plus `cantools`, `pygame` and `pyzmq`. Start CARLA with
@@ -188,7 +193,32 @@ never exceed their application boundaries. Inspect `clock_error_ns` and vehicle
 response, including fallback when control messages become stale. The JSONL file
 also contains human-readable progress output; select JSON records when parsing.
 Repeat with the representative workload and measure wall time before making
-any RTF claim. This check has deliberately not been run here.
+any RTF claim. The supplied run below covers the timing smoke check only.
+
+### Supplied live run — reviewed 2026-11-29
+
+Evidence: `results/live-carla/vehicle.jsonl`, supplied by the user from another
+computer. SHA-256:
+`63146078ade12b3a23a8f9895c8bc399dc39482b1e7420b0a40b281a3d8b020c`.
+The log does not identify the remote source revision or server version.
+
+- 500 control applications at exact 20 ms network boundaries, reaching 10 s.
+- Consecutive CARLA frames 180–679; reported clock error ranges from 0 to
+  -224 ns relative to the captured origin.
+- All seven control acceptance timestamps are present, nondecreasing, no later
+  than their application boundary and within configured freshness limits.
+- 310 telemetry deliveries: 10 GNSS and 100 each of IMU acceleration, gyro and
+  compass. Every release precedes or equals acceptance; harvesting occurs at
+  the first 20 ms boundary at or after acceptance.
+- Telemetry release-to-acceptance latency ranges from 0.714002 to 2.540002 ms.
+- The final progress line reports tick 500. No traceback or error text appears
+  in this stdout log; process exit status and stderr were not supplied.
+
+This supports live lockstep/timestamp integration. Controls remain constant,
+including brake 1.0, so it does not establish commanded vehicle motion or a
+stale-input fallback transition. Wall-clock duration is absent, so RTF cannot
+be computed. The log reports only four telemetry types and seven control
+acceptance times; it alone does not establish delivery of all 17 DBC messages.
 
 ### Verification completed for this change
 

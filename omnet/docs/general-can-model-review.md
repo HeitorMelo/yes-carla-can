@@ -8,8 +8,9 @@ OMNeT++ coordinator, experiment inputs, observation, verification and CARLA
 boundary. Review steps 1–5 and precise bridge timing are implemented for the
 selected digital profile. The five-point audit and current validation boundary
 are in [Digital inputs and timing](digital-inputs-and-timing.md). Native and
-stepped execution agree; an actual CARLA server run remains unverified because
-no local server was available.
+stepped execution agree. A supplied live CARLA log passes a 500-tick timing
+smoke check; dynamic response, fallback transitions and performance remain
+unverified.
 
 The present model is an ideal digital medium plus a bounded controller profile.
 `CanBus::resolve` combines dominant/recessive drives. It does not model voltage,
@@ -139,10 +140,11 @@ compressed when that preserves every node's state and timestamps.
 5. **Complete for the selected whole-bit profile:** bounded independent digital
    inputs, per-node observation, continuous samples/idle spans and receiver-owned
    provenance. No additional controller policy is imposed.
-6. **Implementation complete; actual CARLA runtime check pending:** exact
+6. **Implementation complete; live timing smoke check passed:** exact
    release/acceptance nanoseconds, periodic deadlines and causal tick-boundary
    application. Native standalone, coarse/fine stepping and the production
-   Python/native pipeline agree with constant source snapshots.
+   Python/native pipeline agree with constant source snapshots. The supplied
+   live log covers 500 ticks; dynamics and performance need separate checks.
 
 Steps 2–4 reorganize and complete the remaining protocol work represented by
 Stages 3–4; they should replace category-specific patches. Continuous trace

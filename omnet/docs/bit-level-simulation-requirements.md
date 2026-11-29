@@ -119,12 +119,13 @@ The joint implementation plan for Stages 1 and 2 is in
 | 3 — selected profile implemented | Local recovery restarts, overload, extended dominance, confinement context and concurrent streams. | Focused traces establish counter updates, retry identity, recovery bus-off and independent node outcomes; see the current whole-bit contract. |
 | 4 — selected profile complete | Receiver acceptance at EOF bit 6 and transmitter success at bit 7. | Healthy timing and late-EOF cases preserve accepted deliveries across a failed transmit attempt and retry. |
 | 5 — selected profile complete | Bounded whole-bit inputs, per-node observations and passive coverage of samples plus explicit idle spans. | Raw input, independent arbitration, observer-on/off and recovery timeline checks; standalone/coarse/fine observation equality. |
-| 6 — implemented; live runtime verification pending | Exact release/acceptance transport, integer freshness and causal tick-boundary application. | Native standalone/stepped equality and all 17 DBC producers through the production Python/native pipeline with a deterministic world; an actual CARLA server run is still required. |
+| 6 — implemented; live timing smoke check passed | Exact release/acceptance transport, integer freshness and causal tick-boundary application. | Native standalone/stepped equality and all 17 DBC producers through the deterministic production pipeline; supplied live CARLA log covers 500 ticks. Dynamic response, fallback transitions and performance remain unverified. |
 
 Stage 1–2 evidence and its reproduction command are in the
 [completion record](stages-1-2-node-bus-plan.md). Acceptance evidence for
 Stages 3–5 is recorded in the checker and the [five-point audit](digital-inputs-and-timing.md).
 Stage 6 implementation is checked with a deterministic world and real native
-transport. Actual CARLA runtime/performance verification remains pending.
+transport. The supplied live CARLA log also passes the timing smoke check;
+dynamic response, fallback transitions and performance remain unverified.
 The current assumptions and remaining admission/physical limitations are
 explicit in [the contract](whole-bit-can-contract.md).

@@ -151,7 +151,8 @@ independent clocks and sub-bit pulses remain outside this profile.
 
 Whole-bit inputs, continuous observation and exact bridge timing are implemented
 as documented in [Digital inputs and timing](digital-inputs-and-timing.md).
-Actual CARLA runtime and performance remain unverified without a server. The
+The supplied live CARLA run passes a 500-tick timing smoke check; dynamic
+response, fallback transitions and performance remain unverified. The
 batch codec remains an offline helper and does not gate local outcomes.
 
 ## Reserved field and local ACK interpretation
