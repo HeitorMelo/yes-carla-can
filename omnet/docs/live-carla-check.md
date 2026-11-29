@@ -7,6 +7,8 @@ environment needs a CARLA SDK matching the server, `cantools`, `pygame` and
 `pyzmq`. Start CARLA with an empty world and no other ticking client. Choose a
 map whose first spawn point has room to accelerate and steer briefly; geometry
 or collisions can legitimately cause the motion checks to fail.
+Start the server in windowed mode for a visible run; pass `--rendering` below
+to disable CARLA's `no_rendering_mode` during the check.
 
 The runner refuses a world containing vehicles, spawns its own vehicle, and
 restores world settings and destroys that vehicle on normal exit or a handled
@@ -18,7 +20,7 @@ local ZeroMQ port.
 bash scripts/build_omnet.sh
 python3 tools/check_live_carla.py \
   --host 127.0.0.1 --port 2000 \
-  --output results/live-carla-complete
+  --output results/live-carla-complete --rendering
 ```
 
 Use the Python interpreter from your configured CARLA environment. Replace the

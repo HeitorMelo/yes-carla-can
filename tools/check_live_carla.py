@@ -269,6 +269,9 @@ def main():
     parser.add_argument("--fixed-delta", type=float, default=0.02)
     parser.add_argument("--timeout", type=float, default=30)
     parser.add_argument("--min-rtf", type=float, default=1.0)
+    parser.add_argument(
+        "--rendering", action="store_true", help="enable CARLA rendering during the live check"
+    )
     parser.add_argument("--output", type=Path, default=ROOT / "results/live-carla-complete")
     parser.add_argument("--omnet-root", type=Path, default=ROOT / ".tools/omnetpp-6.0.2")
     args = parser.parse_args()
@@ -339,6 +342,7 @@ def main():
                         port=args.port,
                         fixed_delta=args.fixed_delta,
                         timeout=args.timeout,
+                        rendering=args.rendering,
                         throttle=0,
                         brake=1,
                     )
