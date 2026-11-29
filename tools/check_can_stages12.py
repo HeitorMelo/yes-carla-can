@@ -80,7 +80,14 @@ class Checks:
         ]
         for key, value in settings.items():
             if isinstance(value, str) and key.endswith(
-                ("frameSpecs", "ecuNames", "initialCounters", "sampleSpecs")
+                (
+                    "frameSpecs",
+                    "ecuNames",
+                    "initialCounters",
+                    "sampleSpecs",
+                    "digitalSpecs",
+                    "digitalBits",
+                )
             ):
                 value = json.dumps(value)
             command.append(f"--{key}={value}")
@@ -120,6 +127,7 @@ class Checks:
         self.check_bus_off()
         self.check_admission(healthy)
         self.check_recovery_and_completion()
+        self.check_digital_observation()
         self.check_original()
         (self.output / "summary.json").write_text(json.dumps(self.results, indent=2) + "\n")
 
@@ -132,9 +140,13 @@ class Checks:
         )
         require(not events(healthy, "receiver_error"), "healthy: no errors")
         tx_times = {r["frame_uid"]: r["time_ns"] for r in events(healthy, "tx_success")}
-        require(all(r["time_ns"] == tx_times[r["frame_uid"]] - 2000
-                    for r in events(healthy, "rx_accept")),
-                "receive acceptance precedes transmit success by one bit")
+        require(
+            all(
+                r["time_ns"] == tx_times[r["frame_uid"]] - 2000
+                for r in events(healthy, "rx_accept")
+            ),
+            "receive acceptance precedes transmit success by one bit",
+        )
         off = self.run("observer-off", {"**.observer.enabled": "false"})
         require(outcomes(off) == outcomes(healthy), "observer changed protocol outcomes")
         reversed_nodes = self.run("reversed-nodes", {"**.bus.ecuNames": ",".join(reversed(NODES))})
@@ -340,10 +352,14 @@ class Checks:
             "passive-ack-independent-acceptance",
             {"**.bus.initialCounters": "Powertrain_ECU,128,0", "**.bus.ackEnabled": "false"},
         )
-        require(events(passive_ack, "rx_accept") and not events(passive_ack, "tx_success"),
-                "accepting receivers must coexist with passive missing-ACK retries")
-        require(all(r["tec_after"] == 128 for r in events(passive_ack, "ack_error")),
-                "passive missing ACK without dominant flag context preserves TEC")
+        require(
+            events(passive_ack, "rx_accept") and not events(passive_ack, "tx_success"),
+            "accepting receivers must coexist with passive missing-ACK retries",
+        )
+        require(
+            all(r["tec_after"] == 128 for r in events(passive_ack, "ack_error")),
+            "passive missing ACK without dominant flag context preserves TEC",
+        )
 
         busoff = self.run(
             "bus-off-transmitter",
@@ -412,14 +428,25 @@ class Checks:
             "rejected frame delivered",
         )
         identical = self.run("identical-same-id", {"**.other.frameSpecs": "0x123,0,0,1,55"})
-        require(len(events(identical, "tx_success")) == 4 and not events(identical, "bit_error"),
-                "identical simultaneous transmitters complete independently without errors")
+        require(
+            len(events(identical, "tx_success")) == 4 and not events(identical, "bit_error"),
+            "identical simultaneous transmitters complete independently without errors",
+        )
+        first = min(row["time_ns"] for row in events(identical, "rx_accept"))
+        simultaneous = [row for row in events(identical, "rx_accept") if row["time_ns"] == first]
+        require(
+            len(simultaneous) == 3
+            and all(not row["frame_uid"] and not row["source_ecu"] for row in simultaneous),
+            "coincident transmitters must not be reported as a unique authenticated source",
+        )
         conflict = self.run(
             "same-id-independent-errors",
             {"**.other.frameSpecs": "0x123,0,0,1,aa"},
         )
-        require(events(conflict, "bit_error") and events(conflict, "retry_scheduled"),
-                "same-ID streams interact through bits and retry, not metadata rejection")
+        require(
+            events(conflict, "bit_error") and events(conflict, "retry_scheduled"),
+            "same-ID streams interact through bits and retry, not metadata rejection",
+        )
         self.run(
             "bad-initial-state",
             {"**.bus.initialCounters": "Powertrain_ECU,-1,0"},
@@ -433,90 +460,282 @@ class Checks:
 
     def check_recovery_and_completion(self):
         # One whole-bit observation fault; no extra bus participant or driver.
-        late = self.run("last-eof-transmitter", {
-            "**.fixture.enabled": "true",
-            "**.fixture.ecu": '"Powertrain_ECU"',
-            "**.fixture.faultAt": "104001ns",
-        })
+        late = self.run(
+            "last-eof-transmitter",
+            {
+                "**.fixture.enabled": "true",
+                "**.fixture.ecu": '"Powertrain_ECU"',
+                "**.fixture.faultAt": "104001ns",
+            },
+        )
         first_uid = events(late, "tx_attempt")[0]["frame_uid"]
-        first_accepts = [r for r in events(late, "rx_accept")
-                         if r["attempt"] == 1 and r["frame_uid"] == first_uid]
+        first_accepts = [
+            r
+            for r in events(late, "rx_accept")
+            if r["attempt"] == 1 and r["frame_uid"] == first_uid
+        ]
         errors = events(late, "bit_error", "Powertrain_ECU")
-        require(len(first_accepts) == 4 and all(r["time_ns"] == 102002 for r in first_accepts),
-                "receivers accept at EOF bit six before the late transmitter fault")
-        require(errors[0]["time_ns"] == 104002 and errors[0]["tec_after"] == 8,
-                "transmitter rejects only at the seventh EOF sample")
-        require(not [r for r in events(late, "tx_success") if r["attempt"] == 1
-                     and r["frame_uid"] == first_accepts[0]["frame_uid"]],
-                "late failure must not turn into transmit success")
-        require(any(r["frame_uid"] == first_accepts[0]["frame_uid"] and r["attempt"] == 2
-                    for r in events(late, "rx_accept")),
-                "accepted first copy persists and retry can produce another accepted copy")
-        reverse = self.run("last-eof-reversed", {
-            "**.fixture.enabled": "true",
-            "**.fixture.ecu": '"Powertrain_ECU"',
-            "**.fixture.faultAt": "104001ns",
-            "**.bus.ecuNames": ",".join(reversed(NODES)),
-        })
-        require(outcomes(late) == outcomes(reverse), "late completion depends on node iteration order")
+        require(
+            len(first_accepts) == 4 and all(r["time_ns"] == 102002 for r in first_accepts),
+            "receivers accept at EOF bit six before the late transmitter fault",
+        )
+        require(
+            errors[0]["time_ns"] == 104002 and errors[0]["tec_after"] == 8,
+            "transmitter rejects only at the seventh EOF sample",
+        )
+        require(
+            not [
+                r
+                for r in events(late, "tx_success")
+                if r["attempt"] == 1 and r["frame_uid"] == first_accepts[0]["frame_uid"]
+            ],
+            "late failure must not turn into transmit success",
+        )
+        require(
+            any(
+                r["frame_uid"] == first_accepts[0]["frame_uid"] and r["attempt"] == 2
+                for r in events(late, "rx_accept")
+            ),
+            "accepted first copy persists and retry can produce another accepted copy",
+        )
+        reverse = self.run(
+            "last-eof-reversed",
+            {
+                "**.fixture.enabled": "true",
+                "**.fixture.ecu": '"Powertrain_ECU"',
+                "**.fixture.faultAt": "104001ns",
+                "**.bus.ecuNames": ",".join(reversed(NODES)),
+            },
+        )
+        require(
+            outcomes(late) == outcomes(reverse), "late completion depends on node iteration order"
+        )
 
-        recovering = self.run("recovery-flag-bit-error", {
-            "**.fixture.enabled": "true",
-            "**.fixture.sampleSpecs": "34001,Chassis_ECU,1;36001,Chassis_ECU,0",
-        })
-        transition = [r for r in events(recovering, "recovery_transition")
-                      if r["reason"] == "flag_bit_error"]
-        require(len(transition) == 1 and (transition[0]["rec_before"], transition[0]["rec_after"]) == (1, 9),
-                "active-flag mismatch increments receiver REC by eight")
-        require(events(recovering, "tx_success"), "restarted flag must eventually recover and retry")
+        recovering = self.run(
+            "recovery-flag-bit-error",
+            {
+                "**.fixture.enabled": "true",
+                "**.fixture.sampleSpecs": "34001,Chassis_ECU,1;36001,Chassis_ECU,0",
+            },
+        )
+        transition = [
+            r for r in events(recovering, "recovery_transition") if r["reason"] == "flag_bit_error"
+        ]
+        require(
+            len(transition) == 1
+            and (transition[0]["rec_before"], transition[0]["rec_after"]) == (1, 9),
+            "active-flag mismatch increments receiver REC by eight",
+        )
+        require(
+            events(recovering, "tx_success"), "restarted flag must eventually recover and retry"
+        )
 
-        delimiter = self.run("recovery-delimiter-error", {
-            "**.fixture.enabled": "true",
-            "**.fixture.sampleSpecs": "34001,Chassis_ECU,1;62001,Chassis_ECU,1",
-        })
-        transition = [r for r in events(delimiter, "recovery_transition")
-                      if r["reason"] == "delimiter_form_error"]
-        require(transition and transition[0]["rec_after"] - transition[0]["rec_before"] == 1,
-                "middle delimiter disturbance increments REC and restarts error signaling")
+        delimiter = self.run(
+            "recovery-delimiter-error",
+            {
+                "**.fixture.enabled": "true",
+                "**.fixture.sampleSpecs": "34001,Chassis_ECU,1;62001,Chassis_ECU,1",
+            },
+        )
+        transition = [
+            r
+            for r in events(delimiter, "recovery_transition")
+            if r["reason"] == "delimiter_form_error"
+        ]
+        require(
+            transition and transition[0]["rec_after"] - transition[0]["rec_before"] == 1,
+            "middle delimiter disturbance increments REC and restarts error signaling",
+        )
         require(events(delimiter, "tx_success"), "delimiter restart must recover and retry")
 
-        overload = self.run("normal-intermission-overload", {
-            "**.fixture.enabled": "true",
-            "**.fixture.faultAt": "106001ns",
-        })
-        require(events(overload, "overload_started") and len(events(overload, "tx_success")) == 3,
-                "intermission overload delays admission without invalidating successful traffic")
-        require(not events(overload, "receiver_error") and not events(overload, "bit_error"),
-                "ordinary overload initiation must not increment error counters")
+        overload = self.run(
+            "normal-intermission-overload",
+            {
+                "**.fixture.enabled": "true",
+                "**.fixture.faultAt": "106001ns",
+            },
+        )
+        require(
+            events(overload, "overload_started") and len(events(overload, "tx_success")) == 3,
+            "intermission overload delays admission without invalidating successful traffic",
+        )
+        require(
+            not events(overload, "receiver_error") and not events(overload, "bit_error"),
+            "ordinary overload initiation must not increment error counters",
+        )
 
-        arbitration = self.run("arbitration-stuff-exception", {
-            "**.fixture.enabled": "true",
-            "**.fixture.ecu": '\"Powertrain_ECU\"',
-            "**.fixture.faultAt": "10001ns",
-            "**.sender.frameSpecs": "0x000,1000000,0,1,55",
-        })
+        arbitration = self.run(
+            "arbitration-stuff-exception",
+            {
+                "**.fixture.enabled": "true",
+                "**.fixture.ecu": '"Powertrain_ECU"',
+                "**.fixture.faultAt": "10001ns",
+                "**.sender.frameSpecs": "0x000,1000000,0,1,55",
+            },
+        )
         error = events(arbitration, "bit_error", "Powertrain_ECU")[0]
-        require(error["reason"] == "arbitration_stuff_error" and error["tec_after"] == 0,
-                "arbitration stuff exception is classified locally without a TEC increase")
+        require(
+            error["reason"] == "arbitration_stuff_error" and error["tec_after"] == 0,
+            "arbitration stuff exception is classified locally without a TEC increase",
+        )
         require(events(arbitration, "tx_success"), "arbitration stuff error must recover and retry")
 
         samples = ["34001,Powertrain_ECU,1"] + [
             f"{at},Powertrain_ECU,1" for at in range(36001, 62002, 2000)
         ]
-        busoff = self.run("bus-off-during-recovery", {
-            "**.fixture.enabled": "true",
-            "**.fixture.sampleSpecs": ";".join(samples),
-            "**.bus.initialCounters": "Powertrain_ECU,240,0",
-        })
-        transition = [r for r in events(busoff, "recovery_transition")
-                      if r["reason"] == "extended_dominant_run"]
-        require(transition and (transition[0]["tec_before"], transition[0]["tec_after"]) == (248, 256),
-                "long dominant recovery counts from observations and reaches bus-off")
-        require(len(events(busoff, "bus_off")) == 1 and not events(busoff, "tx_success"),
-                "recovery bus-off immediately blocks all later transmit attempts")
-        require(any(r["reason"] == "pending_frame_removed"
-                    for r in events(busoff, "tx_blocked_bus_off")),
-                "recovery bus-off removes the already queued retry")
+        busoff = self.run(
+            "bus-off-during-recovery",
+            {
+                "**.fixture.enabled": "true",
+                "**.fixture.sampleSpecs": ";".join(samples),
+                "**.bus.initialCounters": "Powertrain_ECU,240,0",
+            },
+        )
+        transition = [
+            r
+            for r in events(busoff, "recovery_transition")
+            if r["reason"] == "extended_dominant_run"
+        ]
+        require(
+            transition and (transition[0]["tec_before"], transition[0]["tec_after"]) == (248, 256),
+            "long dominant recovery counts from observations and reaches bus-off",
+        )
+        require(
+            len(events(busoff, "bus_off")) == 1 and not events(busoff, "tx_success"),
+            "recovery bus-off immediately blocks all later transmit attempts",
+        )
+        require(
+            any(
+                r["reason"] == "pending_frame_removed" for r in events(busoff, "tx_blocked_bus_off")
+            ),
+            "recovery bus-off removes the already queued retry",
+        )
+
+    def check_digital_observation(self):
+        off = ";".join(f"{node},256,0" for node in NODES)
+        config = {
+            "**.sender.frameSpecs": "0x123,0,10000000,1,55",
+            "**.bus.initialCounters": off,
+            "**.fixture.digitalSpecs": "10001,released,0,4;10001,driven,1,2",
+            "**.bus.traceNodeSamples": "true",
+        }
+        driven = self.run("digital-idle-resolution", config)
+        wire = [
+            json.loads(line)
+            for line in (self.output / "digital-idle-resolution/wire-observations.jsonl")
+            .read_text()
+            .splitlines()
+        ]
+        samples = [row for row in wire if row.get("event") == "wire_sample"]
+        require(
+            [(r["time_ns"], r["dominant"]) for r in samples]
+            == [(10002, True), (12002, True), (14002, False), (16002, False)],
+            "independent intervals resolve and expire on exact whole-bit boundaries",
+        )
+        require(
+            len(events(driven, "node_sample")) == 4 * len(NODES),
+            "every node samples once per bit, including bus-off isolation",
+        )
+        require(
+            any(r.get("event") == "idle_span" and r["time_ns"] == 18001 for r in wire),
+            "idle compression must leave an explicit timeline span",
+        )
+        self.run(
+            "digital-mid-bit-rejected",
+            {
+                **config,
+                "**.fixture.digitalSpecs": "10001,first,0,4;11001,second,1,1",
+            },
+            "whole-bit boundary",
+        )
+        self.run(
+            "digital-budget-rejected",
+            {
+                **config,
+                "**.bus.maxDigitalSources": "1",
+            },
+            "invalid, duplicate or oversized",
+        )
+
+        bits = "11101101110011111010101010101011100100111000100000000000"
+        raw_config = {
+            "**.sender.frameSpecs": "0x123,0,10000000,1,55",
+            "**.fixture.digitalBits": bits,
+        }
+        raw = self.run("digital-raw-frame", raw_config)
+        accepted = events(raw, "rx_accept")
+        require(
+            len(accepted) == len(NODES)
+            and not events(raw, "tx_success")
+            and all(r["can_id"] == 0x123 and r["payload_hex"] == "55" for r in accepted),
+            "literal digital bits must be decoded locally without transmitter metadata",
+        )
+        require(
+            all(r["frame_uid"] == "" for r in accepted),
+            "unknown digital provenance must not be invented as an authenticated sender",
+        )
+        raw_off = self.run(
+            "digital-raw-observer-off",
+            {
+                **raw_config,
+                "**.observer.enabled": "false",
+            },
+        )
+        require(outcomes(raw) == outcomes(raw_off), "observation changes raw digital outcomes")
+
+        external = self.run(
+            "digital-external-arbitration",
+            {
+                "**.sender.frameSpecs": "0x124,0,0,1,aa",
+                "**.fixture.digitalBits": bits,
+                "**.fixture.digitalStartNs": "1",
+            },
+        )
+        received = [r for r in events(external, "rx_accept") if r["can_id"] == 0x123]
+        require(
+            len(received) == len(NODES) and all(not r["frame_uid"] for r in received),
+            "an independent source can win arbitration without inheriting a losing node's identity",
+        )
+        success = events(external, "tx_success")
+        require(
+            len(success) == 1 and success[0]["can_id"] == 0x124 and success[0]["attempt"] == 2,
+            "registered arbitration loser retains its queued frame and retries after the digital frame",
+        )
+
+        observed = self.run(
+            "local-observation-trace",
+            {
+                "**.fixture.enabled": "true",
+                "**.bus.traceNodeSamples": "true",
+            },
+        )
+        changed = [
+            r
+            for r in events(observed, "node_sample")
+            if r["observed_dominant"] != r["resolved_dominant"]
+        ]
+        require(
+            len(changed) == 1
+            and changed[0]["ecu"] == "Chassis_ECU"
+            and changed[0]["time_ns"] == 34002,
+            "local observation is recorded separately from intended drive and resolved wire",
+        )
+
+        active_wire = [
+            json.loads(line)
+            for line in (self.output / "active-receiver/wire-observations.jsonl")
+            .read_text()
+            .splitlines()
+        ]
+        recorded = {r["time_ns"] for r in active_wire if r.get("event") == "wire_sample"}
+        active_trace = [
+            json.loads(line)
+            for line in (self.output / "active-receiver/events.jsonl").read_text().splitlines()
+        ]
+        require(
+            all(r["time_ns"] in recorded for r in events(active_trace, "error_recovery_bit")),
+            "passive wire history must include every recovery sample",
+        )
 
     def check_original(self):
         original = self.run("original-baseline", original=True)

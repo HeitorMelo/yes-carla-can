@@ -17,9 +17,10 @@ reception without resetting the header it already sampled.
 The coordinator is organized by responsibility:
 
 - `CanBusModule.h`: adapter metadata, queues and scheduling interface.
-- `../can/CanNode.h` / `.cc`: reusable node activity, transmit progress and recovery.
+- `../can/CanNode.h`, `.cc` and `CanNodeRecovery.cc`: reusable node activity and recovery.
 - `CanBusConfig.cc`: parameter validation and node setup.
 - `CanBusModule.cc`: event dispatch and shared drive/resolve/sample/commit flow.
+- `CanBusInputs.cc`: bounded digital intervals and local observation input.
 - `CanBusQueue.cc`: frame admission, queues, and transmission attempt selection.
 - `CanBusNodes.cc`: node observations, recovery commits, success and delivery.
 - `CanBusErrors.cc`: error signaling, independent recovery and retry.
@@ -36,7 +37,8 @@ Review the code in this order:
 4. `CanBusModule.cc::resolveBit`: collect drives, resolve, sample nodes and commit.
 5. `CanBusNodes.cc`: record receive/transmit success and deliver frames.
 6. `CanBusErrors.cc`: begin local errors, observe recovery and schedule retries.
-7. `CosimBridge.cc`: parse STEP requests, submit frames and harvest deliveries.
+7. `CosimProtocol.h` and `CosimBridge.cc`: validate versioned steps, schedule exact
+   releases and return timestamped accepted deliveries.
 
 Normal traffic, error signaling and idle recovery use the same `resolveBit`
 cycle. It collects each node's `drivesDominant`, resolves once, samples every node
@@ -107,3 +109,18 @@ files are excluded from manual formatting.
 co-simulation boundary. `CanPayload.h` provides shared hexadecimal parsing and
 rendering. A synthetic release stores a `CanFrame` directly, and its timer is
 looked up in the owned timer list rather than encoding an index in a void pointer.
+
+## Digital and vehicle boundary
+
+`CanBusInputs` admits finite whole-bit intervals independently of application
+frames. Each receiver retains its own simulator provenance through arbitration
+and completion; raw/ambiguous sources remain unknown. Idle receivers recognize
+SOF locally. `CanBusTrace` separates input sources, per-node sample observations
+and committed protocol outcomes.
+
+`CosimProtocol` parses `STEP2` and scheduled releases; `CosimBridge` returns exact
+acceptance timestamps rather than stamping the harvest window. Root `can_cosim.py`
+and `phase1_bridge.py` preserve DBC deadlines and apply controls only after CARLA
+reaches the corresponding tick boundary. See
+[`digital-inputs-and-timing.md`](../../docs/digital-inputs-and-timing.md) for the
+five-point audit, wire grammar and validation limits.

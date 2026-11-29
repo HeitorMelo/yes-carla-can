@@ -6,9 +6,25 @@
 namespace canlab {
 
 // Protocol activity is independent of fault confinement (active/passive/off).
-// Detached means recovered, but waiting for a new frame rather than joining
-// the middle of an existing transmission.
+// Completed intermission returns to Idle; a later dominant sample starts SOF.
+// Detached represents a faulted interface, with bus-off participation blocked.
 enum class NodeActivity { Idle, Receiving, Transmitting, Recovering, Detached };
+
+inline const char* nodeActivityName(NodeActivity activity) {
+    switch (activity) {
+    case NodeActivity::Idle:
+        return "idle";
+    case NodeActivity::Receiving:
+        return "receiving";
+    case NodeActivity::Transmitting:
+        return "transmitting";
+    case NodeActivity::Recovering:
+        return "recovering";
+    case NodeActivity::Detached:
+        return "detached";
+    }
+    return "unknown";
+}
 
 struct NodeObservation {
     ReceiveSampleResult received;
@@ -16,6 +32,9 @@ struct NodeObservation {
     RecoveryObservation recovery;
     bool recovering = false;
     std::int64_t timeNs = 0;
+    bool observedDominant = false;
+    bool intendedDominant = false;
+    NodeActivity activity = NodeActivity::Idle;
     bool transmitComplete = false;
     std::size_t transmitBitIndex = 0;
     Field transmitField = Field::SOF;
@@ -57,8 +76,8 @@ public:
     bool canAcknowledge() const;
     bool canOverrideSample() const;
 
-    // The current coordinator admits receivers at an explicit new SOF. SOF
-    // admission from local observations is a later coordinator change.
+    // Queued transmitters begin on an admitted SOF. Idle receivers also
+    // recognize SOF directly from their own sampled bus value.
     void beginFrame();
     void startTransmit(const CanFrame& frame);
     void loseArbitration();
@@ -72,7 +91,7 @@ public:
     std::size_t transmitLength() const { return transmitWire_.bits.size(); }
 
     // Sample once, then commit outcomes after every participant has sampled.
-    NodeObservation sample(bool dominant, std::int64_t timeNs);
+    NodeObservation sample(bool dominant, std::int64_t timeNs, bool ackEnabled = true);
     void overrideNextSample(bool dominant);
 
     void commitTransmit(const NodeObservation& sample);

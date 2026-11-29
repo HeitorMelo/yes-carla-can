@@ -17,12 +17,33 @@ bool CanBusModule::busReserved() const {
                        [&](const std::string& ecu) { return nodes.at(ecu).can.reservesBus(); });
 }
 
+CanBusModule::PendingFrame CanBusModule::currentSource() const {
+    PendingFrame source;
+    unsigned count = 0;
+    for (const auto& contender : contenders) {
+        const auto& node = nodes.at(contender.ecu).can;
+        if (node.transmitting() && !node.transmitSucceeded()) {
+            source = contender;
+            ++count;
+        }
+    }
+    return count == 1 ? source : PendingFrame{};
+}
+
+void CanBusModule::updateReceiveContexts() {
+    const auto source = currentSource();
+    for (const auto& ecu : nodeNames)
+        if (nodes.at(ecu).can.activity() == NodeActivity::Receiving)
+            nodes.at(ecu).receiveContext = source;
+}
+
 CanBusModule::NodeSamples CanBusModule::sampleNodes(bool dominant) {
     NodeSamples samples;
 
     for (const auto& ecu : nodeNames) {
         try {
-            samples.emplace(ecu, nodes.at(ecu).can.sample(dominant, simTime().inUnit(SIMTIME_NS)));
+            samples.emplace(ecu, nodes.at(ecu).can.sample(dominant, simTime().inUnit(SIMTIME_NS),
+                                                          par("ackEnabled").boolValue()));
         } catch (const std::runtime_error& error) {
             throw cRuntimeError("ECU %s: %s", ecu.c_str(), error.what());
         }
@@ -49,15 +70,24 @@ void CanBusModule::commitReceivers(const NodeSamples& samples) {
         const auto& received = samples.at(ecu).received;
         if (received.event == ReceiveEvent::Overload) {
             auto& node = nodes.at(ecu);
-            node.recoveryFrame = active;
+            node.recoveryFrame = node.receiveContext;
+            if (node.can.transmitting()) {
+                const auto source =
+                    std::find_if(contenders.begin(), contenders.end(),
+                                 [&](const PendingFrame& frame) { return frame.ecu == ecu; });
+                if (source != contenders.end())
+                    node.recoveryFrame = *source;
+            }
             node.recoveryFrame.ecu = ecu;
             node.can.beginOverload();
             const auto& ctl = node.can.controller();
             writeTrace("overload_started", "dominant_in_intermission", -1, "Intermission",
                        ctl.tec(), ctl.rec(), &node.recoveryFrame);
         }
-        if (received.event == ReceiveEvent::StartOfFrame)
+        if (received.event == ReceiveEvent::StartOfFrame) {
             nodes.at(ecu).can.commitReceive(samples.at(ecu));
+            nodes.at(ecu).receiveContext = currentSource();
+        }
         if (received.event != ReceiveEvent::FrameComplete)
             continue;
 
@@ -66,7 +96,7 @@ void CanBusModule::commitReceivers(const NodeSamples& samples) {
         const auto beforeRec = ctl.rec();
         nodes.at(ecu).can.commitReceive(samples.at(ecu));
 
-        PendingFrame record = active;
+        PendingFrame record = nodes.at(ecu).receiveContext;
         record.ecu = ecu;
         record.frame = received.frame;
         const auto bit = static_cast<int>(received.wireBitIndex);
@@ -78,7 +108,7 @@ void CanBusModule::commitReceivers(const NodeSamples& samples) {
 
         for (size_t gate = 0; gate < receiverNames.size(); ++gate)
             if (receiverNames[gate] == ecu)
-                sendDelivery(static_cast<int>(gate), received.frame);
+                sendDelivery(static_cast<int>(gate), record);
     }
 }
 
@@ -130,6 +160,8 @@ void CanBusModule::commitRecoveries(const NodeSamples& samples) {
             writeTrace("node_flag_started", node.can.drivesErrorFlag() ? "active" : "passive", -1,
                        "ErrorFlag", ctl.tec(), ctl.rec(), &node.recoveryFrame);
         }
+        if (observed.event == RecoveryEvent::StartOfFrame)
+            node.receiveContext = currentSource();
         if (observed.busOff)
             blockBusOff(ecu, -1, "Recovery", observed.tecBefore, observed.recBefore);
 
@@ -168,12 +200,14 @@ void CanBusModule::commitTransmissions(const NodeSamples& samples) {
     }
 }
 
-void CanBusModule::sendDelivery(int gateIndex, const CanFrame& receivedFrame) {
-    auto* delivery = frameEvent("validCanDelivery", "rx_delivery", receivedFrame);
-    delivery->setEcu(active.ecu.c_str()); // trace provenance, not wire authentication
-    delivery->setFrameUid(active.uid.c_str());
-    delivery->setAttempt(static_cast<int>(active.attempt));
-
+void CanBusModule::sendDelivery(int gateIndex, const PendingFrame& accepted) {
+    auto* delivery = frameEvent("validCanDelivery", "rx_delivery", accepted.frame);
+    delivery->setEcu(accepted.ecu.c_str());
+    delivery->setSourceEcu(accepted.sourceEcu.c_str()); // simulator provenance only
+    delivery->setReleaseTimeNs(accepted.releaseTimeNs);
+    delivery->setAcceptedTimeNs(simTime().inUnit(SIMTIME_NS));
+    delivery->setFrameUid(accepted.uid.c_str());
+    delivery->setAttempt(static_cast<int>(accepted.attempt));
     send(delivery, "rxOut", gateIndex);
 }
 

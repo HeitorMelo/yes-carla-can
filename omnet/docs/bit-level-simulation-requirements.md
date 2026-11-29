@@ -118,12 +118,13 @@ The joint implementation plan for Stages 1 and 2 is in
 | 2 — complete for selected profile | Extend per-node reception and error recovery, including passive-only continuation. | Reproducible receiver-local and passive-transmitter cases, independent recovery, retries, ordering and participation checks. |
 | 3 — selected profile implemented | Local recovery restarts, overload, extended dominance, confinement context and concurrent streams. | Focused traces establish counter updates, retry identity, recovery bus-off and independent node outcomes; see the current whole-bit contract. |
 | 4 — selected profile complete | Receiver acceptance at EOF bit 6 and transmitter success at bit 7. | Healthy timing and late-EOF cases preserve accepted deliveries across a failed transmit attempt and retry. |
-| 5 | Complete passive observation across bus states and retain precise timestamps. | Observer-on/off protocol results agree and trace records cover the declared observation scope. |
-| 6 | Integrate the verified subset with CARLA. | Standalone and stepped network execution agree on matching inputs and boundaries; CARLA receives only modeled deliveries. |
+| 5 — selected profile complete | Bounded whole-bit inputs, per-node observations and passive coverage of samples plus explicit idle spans. | Raw input, independent arbitration, observer-on/off and recovery timeline checks; standalone/coarse/fine observation equality. |
+| 6 — implemented; live runtime verification pending | Exact release/acceptance transport, integer freshness and causal tick-boundary application. | Native standalone/stepped equality and all 17 DBC producers through the production Python/native pipeline with a deterministic world; an actual CARLA server run is still required. |
 
 Stage 1–2 evidence and its reproduction command are in the
 [completion record](stages-1-2-node-bus-plan.md). Acceptance evidence for
-Stages 5–6 remains future work. The 2026-11-29 review step 4 adds the selected
-Stage 3–4 transitions and completion rules; reproduce with the same checker.
+Stages 3–5 is recorded in the checker and the [five-point audit](digital-inputs-and-timing.md).
+Stage 6 implementation is checked with a deterministic world and real native
+transport. Actual CARLA runtime/performance verification remains pending.
 The current assumptions and remaining admission/physical limitations are
 explicit in [the contract](whole-bit-can-contract.md).

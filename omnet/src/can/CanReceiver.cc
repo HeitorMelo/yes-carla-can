@@ -60,7 +60,7 @@ ReceiveSampleResult CanReceiver::sample(bool busDominant, std::int64_t timeNs) {
         frameWireIndex_ = 1;
         bitRun_.observe(false);
         phase_ = Phase::RawFrame;
-        return result(ReceiveEvent::None, DecodeStatus::NeedMore, 0, timeNs);
+        return result(ReceiveEvent::StartOfFrame, DecodeStatus::NeedMore, 0, timeNs);
     }
 
     const std::size_t wireIndex = frameWireIndex_++;

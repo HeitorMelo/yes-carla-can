@@ -18,4 +18,11 @@ packet CanEvent
     int rec = 0;
     string controllerState;
     int queueDepth = 0;
+    int durationBits = 0;
+    int64_t timeNs = 0;
+    int64_t durationNs = 0;
+    int64_t releaseTimeNs = 0;
+    int64_t acceptedTimeNs = 0;
+    string sourceEcu;
+    bool observedDominant = false;
 }

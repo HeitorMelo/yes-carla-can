@@ -64,15 +64,26 @@ def main() -> int:
         print("cannot archive run; missing files: " + ", ".join(missing), file=sys.stderr)
         return 2
 
-    source_paths = [ROOT / "scripts/build_omnet.sh", ROOT / "scripts/omnet_env.sh"]
+    source_paths = [
+        ROOT / name
+        for name in (
+            "scripts/build_omnet.sh",
+            "scripts/omnet_env.sh",
+            "scripts/run_phase1_cosim.sh",
+            "phase1_bridge.py",
+            "bridge_manager.py",
+            "can_cosim.py",
+            "can_vehicle_signals.py",
+        )
+    ]
     source_paths += files_with_suffixes(
         (ROOT / "omnet/src", ROOT / "omnet/ned", ROOT / "omnet/simulations"),
         {".cc", ".cpp", ".h", ".msg", ".ned", ".ini"},
     )
     validation_paths = [ROOT / "scripts/run_omnet.sh"]
     validation_paths += files_with_suffixes(
-        (ROOT / "tests/omnet", ROOT / "tools"),
-        {".cc", ".ned", ".py", ".json", ".csv"},
+        (ROOT / "tests", ROOT / "tools"),
+        {".cc", ".h", ".ned", ".py", ".json", ".csv"},
     )
     compiler = subprocess.run(["g++", "--version"], check=False, capture_output=True, text=True)
     output_files = sorted(

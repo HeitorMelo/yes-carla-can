@@ -5,10 +5,11 @@
 Review date: 2026-11-28. This review follows the bus and controller responsibilities
 rather than a catalogue of experiment categories. It covers the CAN core,
 OMNeT++ coordinator, experiment inputs, observation, verification and CARLA
-boundary. Review steps 1–4 are implemented for the selected digital protocol profile.
-The recovery/completion follow-up is dated 2026-11-29 below. Remaining
-integration and observation changes remain proposals. The current selected profile
-is documented in the whole-bit contract.
+boundary. Review steps 1–5 and precise bridge timing are implemented for the
+selected digital profile. The five-point audit and current validation boundary
+are in [Digital inputs and timing](digital-inputs-and-timing.md). Native and
+stepped execution agree; an actual CARLA server run remains unverified because
+no local server was available.
 
 The present model is an ideal digital medium plus a bounded controller profile.
 `CanBus::resolve` combines dominant/recessive drives. It does not model voltage,
@@ -135,9 +136,13 @@ compressed when that preserves every node's state and timestamps.
 4. **Complete for the selected profile:** recovery transitions, counter context,
    overload and distinct EOF outcomes. Success and retry follow each node's
    observations, without a shared-frame validation veto.
-5. Generalize bounded digital inputs, observation and trace identities. Add
-   documented controller policies only where the study requires differences.
-6. Complete exact timestamps and step equivalence at the CARLA boundary.
+5. **Complete for the selected whole-bit profile:** bounded independent digital
+   inputs, per-node observation, continuous samples/idle spans and receiver-owned
+   provenance. No additional controller policy is imposed.
+6. **Implementation complete; actual CARLA runtime check pending:** exact
+   release/acceptance nanoseconds, periodic deadlines and causal tick-boundary
+   application. Native standalone, coarse/fine stepping and the production
+   Python/native pipeline agree with constant source snapshots.
 
 Steps 2–4 reorganize and complete the remaining protocol work represented by
 Stages 3–4; they should replace category-specific patches. Continuous trace
@@ -286,3 +291,23 @@ The native OMNeT++ build and strict C++17 warning check pass. A real localhost
 ZeroMQ run checks the barrier immediately before receiver acceptance, delivery
 at EOF bit 6, no duplicate delivery at the transmitter's EOF bit 7, one-time
 harvest and clean STOP. These checks exercise the bridge without running CARLA.
+
+## Step 5 and timing — five-point audit and refactor
+
+The [implementation record](digital-inputs-and-timing.md) defines input bounds,
+observation coverage, provenance and `STEP2`. It also maps all five review points
+to their connections and checks. `CanBusInputs.cc` separates input handling from
+the shared loop; `CanNodeRecovery.cc` separates recovery from ordinary sampling.
+`SimulationName` shares identifier validation, `CosimProtocol` provides native
+request parsing, and root `can_cosim.py` owns integer schedules and transport.
+The vehicle manager now retains integer acceptance times for freshness. The
+archiver includes the Python coordinator and the complete validation sources.
+
+No completed receiver outcome depends on a global expected frame or assumed
+winner. Registered transmitters can all lose to an independent digital source.
+Ambiguous or raw sources retain explicit unknown provenance. Idle sampling and
+all recovery samples are observable; quiescent intervals are represented as spans.
+
+Actual CARLA physics/runtime and performance validation remain distinct from
+implementation and deterministic pipeline verification. No real-time claim is
+made by this follow-up.

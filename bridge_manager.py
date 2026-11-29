@@ -13,6 +13,7 @@ import cantools
 import pygame
 import zmq
 
+from can_cosim import nanoseconds
 from can_vehicle_signals import (
     CONTROL_IDS,
     CONTROL_SIGNALS,
@@ -102,11 +103,7 @@ class CarlaCanLockstepBridge:
         self.context = zmq.Context()
         self.sync = self.context.socket(zmq.REQ)
         self._clock_ready = False
-        self._last_control_time = {can_id: None for can_id in CONTROL_IDS.values()}
-        self._schedule = []
-        for message in self.db.messages:
-            if message.cycle_time and message.cycle_time > 0:
-                self._schedule.append((message, message.cycle_time / 1000.0, 0.0))
+        self._last_control_ns = {can_id: None for can_id in CONTROL_IDS.values()}
 
     def setup_carla(self) -> None:
         self.world = self.client.get_world()
@@ -198,7 +195,7 @@ class CarlaCanLockstepBridge:
             }
         return values
 
-    def _apply_surviving_controls(self, sim_time: float) -> None:
+    def _apply_surviving_controls(self, sim_time_ns: int) -> None:
         # Preserve the existing expiry policy: two DBC periods, at least one
         # lockstep interval. This is not a new vehicle safety policy.
         for binding in CONTROL_SIGNALS.values():
@@ -206,9 +203,11 @@ class CarlaCanLockstepBridge:
                 message = self.db.get_message_by_frame_id(binding.can_id)
             except KeyError:
                 continue
-            cycle = (message.cycle_time or 100) / 1000.0
-            last_seen = self._last_control_time[binding.can_id]
-            if last_seen is None or sim_time - last_seen > max(2 * cycle, self.delta_t):
+            cycle_ns = nanoseconds((message.cycle_time or 100) / 1000.0)
+            last_seen = self._last_control_ns[binding.can_id]
+            if last_seen is None or sim_time_ns - last_seen > max(
+                2 * cycle_ns, nanoseconds(self.delta_t)
+            ):
                 self.controls[binding.attribute] = binding.fallback
 
         control = carla.VehicleControl()

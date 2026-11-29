@@ -60,10 +60,14 @@ simple CanBusModule
         double bitDuration @unit(s) = default(2us);
         bool ackEnabled = default(true);
         int maxQueueDepth = default(256);
+        int maxDigitalSources = default(64);
+        int maxDigitalBits = default(65536);
+        bool traceNodeSamples = default(false);
         string traceFile = default("");
         @class(canlab::CanBusModule);
     gates:
         input txIn[];
+        input digitalIn[]; // bounded whole-bit drive intervals, independently resolved
         input attackIn;
         input sampleFaultIn; // optional one-bit local observation override, not a wire driver
         output rxOut[];
@@ -76,22 +80,22 @@ network CanLabNetwork
         powertrain: SyntheticEcuApp {
             parameters:
                 ecuName = "Powertrain_ECU";
-                frameSpecs = "0x600,100000000,0,4,00000000;0x603,200000000,0,1,00;0x606,500000000,0,1,00;0x607,200000000,0,4,00000000";
+                frameSpecs = default("0x600,100000000,0,4,00000000;0x603,200000000,0,1,00;0x606,500000000,0,1,00;0x607,200000000,0,4,00000000");
         }
         chassis: SyntheticEcuApp {
             parameters:
                 ecuName = "Chassis_ECU";
-                frameSpecs = "0x601,100000000,0,4,80000000;0x602,100000000,1000000,4,00000000;0x604,200000000,0,1,00";
+                frameSpecs = default("0x601,100000000,0,4,80000000;0x602,100000000,1000000,4,00000000;0x604,200000000,0,1,00");
         }
         adas: SyntheticEcuApp {
             parameters:
                 ecuName = "ADAS_ECU";
-                frameSpecs = "0x605,500000000,0,4,00000000;0x60e,1000000000,0,8,0000000000000000;0x60f,0,0,2,0000;0x610,0,0,2,0000;0x611,100000000,1000000,6,000000000000;0x612,100000000,2000000,6,000000000000;0x613,100000000,3000000,2,0000;0x614,0,4000000,8,0000000000000000";
+                frameSpecs = default("0x605,500000000,0,4,00000000;0x60e,1000000000,0,8,0000000000000000;0x60f,0,0,2,0000;0x610,0,0,2,0000;0x611,100000000,1000000,6,000000000000;0x612,100000000,2000000,6,000000000000;0x613,100000000,3000000,2,0000;0x614,0,4000000,8,0000000000000000");
         }
         body: SyntheticEcuApp {
             parameters:
                 ecuName = "Body_ECU";
-                frameSpecs = "0x60c,0,0,1,00;0x60d,0,0,2,0000";
+                frameSpecs = default("0x60c,0,0,1,00;0x60d,0,0,2,0000");
         }
         actuator: ActuatorGateway;
         observer: PassiveObserver;

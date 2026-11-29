@@ -12,6 +12,7 @@ namespace canlab {
 Define_Module(CanBusModule);
 
 void CanBusModule::beginBit() {
+    digital.expire(simTime().inUnit(SIMTIME_NS));
     if (busy && !busReserved()) {
         finishAttempt();
         return;
@@ -22,13 +23,18 @@ void CanBusModule::beginBit() {
         return;
     }
 
-    if (busy || busReserved() || hasRecovery())
+    if (busy || busReserved() || hasRecovery() || digital.active())
         scheduleSample();
+    else
+        pauseClock();
 }
 
 void CanBusModule::scheduleSample() {
     attackDominant = attackNextBit;
     attackNextBit = false;
+    if (clockPaused && simTime() > idleSince)
+        sendWireObservation("wire_idle_span", false, simTime() - idleSince);
+    clockPaused = false;
     bitStartTime = simTime();
     event->setKind(ResolveBit);
 
@@ -39,13 +45,14 @@ void CanBusModule::scheduleSample() {
 void CanBusModule::resolveBit() {
     // Every node contributes its own frame, ACK, recovery flag or idle drive.
     std::vector<Drive> drives;
-    drives.reserve(nodeNames.size() + 1);
+    drives.reserve(nodeNames.size() + 2);
     const bool ackEnabled = par("ackEnabled").boolValue();
     for (size_t i = 0; i < nodeNames.size(); ++i)
         drives.push_back(
             Drive{static_cast<unsigned>(i), nodes.at(nodeNames[i]).can.drivesDominant(ackEnabled)});
     drives.push_back(Drive{static_cast<unsigned>(nodeNames.size()), attackDominant});
 
+    drives.push_back(Drive{static_cast<unsigned>(nodeNames.size() + 1), digital.dominant()});
     const auto resolution = CanBus::resolve(drives);
     const bool wasFailed = failed;
     if (busy)
@@ -56,7 +63,6 @@ void CanBusModule::resolveBit() {
             writeTrace("attack_drive", "dominant_override", static_cast<int>(attemptBitIndex),
                        format::fieldName(bit.field));
 
-        sendWireObservation("wire_sample", resolution.dominant);
         if (bit.field == Field::Arbitration) {
             const auto& ctl = controller(active.ecu);
             writeTrace("arbitration_bit", resolution.dominant ? "dominant" : "recessive",
@@ -72,6 +78,7 @@ void CanBusModule::resolveBit() {
     // Sampling advances local protocol progress. Commit counters, activity changes
     // and deliveries after every node has observed this same resolved bit.
     const auto samples = sampleNodes(resolution.dominant);
+    observeSample(resolution.dominant, samples);
     const auto errors = receiverErrors(samples);
     commitRecoveries(samples);
     commitErrors(samples, errors);
@@ -98,6 +105,7 @@ void CanBusModule::finishAttempt() {
     for (const auto& ecu : nodeNames)
         nodes.at(ecu).can.endFrame();
     contenders.clear();
+    active = {};
     busy = false;
     failed = false;
     attackNextBit = false;
@@ -113,27 +121,11 @@ void CanBusModule::scheduleBusStart(simtime_t when) {
     scheduleAt(when, event);
 }
 
-void CanBusModule::handleSampleOverride(CanEvent* message) {
-    std::unique_ptr<CanEvent> fault(message);
-    const std::string ecu = fault->getEcu();
-    if (std::string(fault->getEventType()) != "sample_override" || !nodes.count(ecu) ||
-        !nodes.at(ecu).can.canOverrideSample()) {
-        throw cRuntimeError("sample_override requires one eligible node and a pending sample");
-    }
-
-    auto& node = nodes.at(ecu).can;
-    const bool dominant = fault->getDominant();
-    node.overrideNextSample(dominant);
-
-    PendingFrame record = active;
-    record.ecu = ecu;
-    writeTrace("sample_override", dominant ? "dominant" : "recessive", -1, "",
-               node.controller().tec(), node.controller().rec(), &record);
-}
-
 void CanBusModule::handleMessage(cMessage* message) {
     if (!message->isSelfMessage()) {
-        if (message->arrivedOn("txIn")) {
+        if (message->arrivedOn("digitalIn")) {
+            acceptDigital(check_and_cast<CanEvent*>(message));
+        } else if (message->arrivedOn("txIn")) {
             acceptRequest(check_and_cast<CanEvent*>(message));
         } else if (message->arrivedOn("attackIn")) {
             auto* drive = check_and_cast<CanEvent*>(message);
@@ -165,6 +157,12 @@ void CanBusModule::handleMessage(cMessage* message) {
     default:
         throw cRuntimeError("unknown CAN bus self-message kind");
     }
+}
+
+void CanBusModule::pauseClock() {
+    clockPaused = true;
+    idleSince = simTime();
+    sendWireObservation("wire_idle_begin");
 }
 
 void CanBusModule::finish() {

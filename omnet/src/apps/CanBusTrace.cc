@@ -24,12 +24,34 @@ std::string stateName(ControllerState state) {
 
 } // namespace
 
-void CanBusModule::sendWireObservation(const char* type, bool dominant) {
+void CanBusModule::sendWireObservation(const char* type, bool dominant, simtime_t duration) {
     auto* observation = new CanEvent("wireObservation");
     observation->setEventType(type);
     observation->setDominant(dominant);
+    observation->setTimeNs(simTime().inUnit(SIMTIME_NS));
+    observation->setDurationNs(duration.inUnit(SIMTIME_NS));
+    observation->setBitField(hasRecovery() ? "Recovery" : busReserved() ? "Frame" : "Idle");
 
     send(observation, "bitTap");
+}
+
+void CanBusModule::observeSample(bool dominant, const NodeSamples& samples) {
+    sendWireObservation("wire_sample", dominant, bitDuration);
+    if (!trace || !par("traceNodeSamples").boolValue())
+        return;
+
+    for (const auto& ecu : nodeNames) {
+        const auto& node = nodes.at(ecu).can;
+        const auto& sample = samples.at(ecu);
+        trace << "{\"event\":\"node_sample\",\"time_ns\":" << sample.timeNs << ",\"ecu\":\"" << ecu
+              << "\",\"resolved_dominant\":" << (dominant ? "true" : "false")
+              << ",\"observed_dominant\":" << (sample.observedDominant ? "true" : "false")
+              << ",\"drive_dominant\":" << (sample.intendedDominant ? "true" : "false")
+              << ",\"activity\":\"" << nodeActivityName(sample.activity) << "\""
+              << ",\"phase\":\"before_commit\",\"tec\":" << node.controller().tec()
+              << ",\"rec\":" << node.controller().rec() << ",\"state\":\""
+              << stateName(node.controller().state()) << "\"}\n";
+    }
 }
 
 void CanBusModule::writeTrace(const char* name, const char* reason, int index, const char* field,
@@ -38,7 +60,9 @@ void CanBusModule::writeTrace(const char* name, const char* reason, int index, c
         return;
 
     const PendingFrame& record = frame ? *frame : active;
-    const auto& ctl = controller(record.ecu);
+    const auto found = nodes.find(record.ecu);
+    const CanController empty;
+    const auto& ctl = found == nodes.end() ? empty : found->second.can.controller();
     const auto now = static_cast<int64_t>(simTime().inUnit(SIMTIME_NS));
 
     // Simulation run and timestamp.
@@ -50,8 +74,11 @@ void CanBusModule::writeTrace(const char* name, const char* reason, int index, c
     // Frame identity and payload.
     trace << ",\"ecu\":\"" << record.ecu << "\",\"frame_uid\":\"" << record.uid
           << "\",\"attempt\":" << record.attempt << ",\"can_id\":" << record.frame.id
+          << ",\"source_ecu\":\"" << record.sourceEcu << "\""
           << ",\"dlc\":" << static_cast<unsigned>(record.frame.dlc) << ",\"payload_hex\":\""
           << payloadHex(record.frame) << '"';
+
+    trace << ",\"release_time_ns\":" << record.releaseTimeNs;
 
     // Observed event and protocol position.
     trace << ",\"event\":\"" << name << "\",\"reason\":\"" << reason << "\",\"field\":\"" << field

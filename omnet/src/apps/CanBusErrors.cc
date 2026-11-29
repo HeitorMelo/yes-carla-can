@@ -37,7 +37,8 @@ void CanBusModule::beginNodeError(const std::string& ecu, ErrorKind kind, bool t
 
     const auto pending = std::find_if(contenders.begin(), contenders.end(),
                                       [&](const PendingFrame& frame) { return frame.ecu == ecu; });
-    node.recoveryFrame = pending == contenders.end() ? active : *pending;
+    node.recoveryFrame =
+        transmitter && pending != contenders.end() ? *pending : node.receiveContext;
     node.recoveryFrame.ecu = ecu;
     const bool activeFlag = node.can.beginError(kind, transmitter, context);
 
@@ -98,7 +99,8 @@ void CanBusModule::commitErrors(const NodeSamples& samples,
             return controller(error.ecu).state() == ControllerState::ErrorPassive;
         });
 
-    const auto field = samples.at(active.ecu).transmitField;
+    const auto source = samples.find(active.ecu);
+    const auto field = source == samples.end() ? Field::SOF : source->second.transmitField;
     if (!passiveReceiversOnly) {
         failed = true;
         attackNextBit = false;
@@ -135,6 +137,7 @@ void CanBusModule::commitErrors(const NodeSamples& samples,
 }
 
 void CanBusModule::commitArbitration(const NodeSamples& samples) {
+    bool changed = false;
     for (auto it = contenders.begin(); it != contenders.end();) {
         const auto& sample = samples.at(it->ecu);
         if (sample.transmitted != TxObservation::ArbitrationLost) {
@@ -146,15 +149,23 @@ void CanBusModule::commitArbitration(const NodeSamples& samples) {
         writeTrace("arbitration_lost", "recessive_vs_dominant",
                    static_cast<int>(sample.transmitBitIndex),
                    format::fieldName(sample.transmitField), ctl.tec(), ctl.rec(), &*it);
+        changed = true;
         nodes.at(it->ecu).can.loseArbitration();
         requeueHead(*it);
         it = contenders.erase(it);
     }
 
-    if (busy && contenders.empty())
-        throw cRuntimeError("all CAN transmitters lost arbitration on a resolved bus bit");
-    if (!contenders.empty())
+    if (!changed)
+        return;
+    if (contenders.empty()) {
+        // An independent digital source may have won arbitration. Receivers
+        // retain their sampled header; queued transmitters wait for bus idle.
+        active = {};
+        busy = false;
+    } else {
         active = contenders.front();
+    }
+    updateReceiveContexts();
 }
 
 } // namespace canlab

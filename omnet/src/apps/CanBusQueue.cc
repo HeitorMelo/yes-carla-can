@@ -26,13 +26,15 @@ void CanBusModule::acceptRequest(CanEvent* message) {
     PendingFrame pending;
     pending.ecu = request->getEcu();
     pending.uid = request->getFrameUid();
+    pending.sourceEcu = pending.ecu;
 
-    if (!nodes.count(pending.ecu) || request->getCanId() < 0 || request->getCanId() > 0x7ff ||
-        request->getDlc() < 0 || request->getDlc() > 8) {
+    if (!nodes.count(pending.ecu) || !simulationToken(pending.uid) || request->getCanId() < 0 ||
+        request->getCanId() > 0x7ff || request->getDlc() < 0 || request->getDlc() > 8) {
         throw cRuntimeError("CAN request has unknown ECU or invalid standard ID/DLC");
     }
 
     pending.frame = eventFrame(*request);
+    pending.releaseTimeNs = simTime().inUnit(SIMTIME_NS);
     auto& txController = controller(pending.ecu);
     if (!txController.mayTransmit()) {
         writeTrace("tx_blocked_bus_off", "controller_bus_off", -1, "", txController.tec(),
@@ -77,8 +79,10 @@ void CanBusModule::beginAttempt() {
     }
 
     if (queue.empty()) {
-        if (hasRecovery()) {
+        if (hasRecovery() || digital.active()) {
             scheduleSample();
+        } else {
+            pauseClock();
         }
         return;
     }
@@ -124,9 +128,10 @@ void CanBusModule::beginAttempt() {
 
     if (contenders.empty()) {
         if (!queue.empty()) {
-            if (hasRecovery()) {
+            if (hasRecovery() || digital.active()) {
                 scheduleSample();
             } else {
+                pauseClock();
                 scheduleBusStart(earliestEligible > simTime() ? earliestEligible
                                                               : simTime() + SimTime(1, SIMTIME_NS));
             }

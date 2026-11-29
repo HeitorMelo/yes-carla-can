@@ -6,7 +6,7 @@ rules can be checked in a normal compiler environment.
 
 ## Public interface
 
-- `CanNode.h` / `.cc`: reusable per-ECU protocol object. It owns a serialized
+- `CanNode.h`, `.cc` and `CanNodeRecovery.cc`: reusable per-ECU protocol object. It owns a serialized
   transmit stream and cursor, receive parser, confinement counters, one-shot
   sample override and error recovery. `drivesDominant` selects its frame, ACK,
   flag or idle drive; `reservesBus` reports local participation. `sample` returns
@@ -87,14 +87,14 @@ Read `CanNode.h`, then `CanNode.cc`; use `CanController`, `CanReceiver` and
 Idle -> Receiving -> Transmitting
           ^               |
           +-- arbitration loss
-Receiving / Transmitting -> Recovering -> Detached -> Receiving at next SOF
+Receiving / Transmitting -> Recovering -> Idle -> Receiving at next observed SOF
 Receiving / Transmitting -> Idle after completed intermission
 ```
 
 Bus-off is a confinement state that blocks participation across activities.
-A node recovering through a healthy frame stays detached until the next SOF.
-`beginFrame` and `endFrame` are currently called by the coordinator; fully local
-SOF admission remains future work. A single coordinator loop collects drives,
+A node completes its own recovery before becoming eligible for the next SOF.
+Idle receivers recognize SOF locally; the coordinator admits queued transmitters
+on free boundaries. A single coordinator loop collects drives,
 resolves, samples and commits for normal traffic, recovery and idle. Each node
 advances its own transmit cursor once per frame sample. Sampling another node or
 its recovery does not advance that cursor. Receivers accept at EOF bit 6,
@@ -102,3 +102,9 @@ ignore the final EOF value, then interpret intermission. Transmitters complete
 at EOF bit 7 only if their own observations remain valid. An accepted receive
 is preserved across a later transmit failure and retry. The batch codec remains
 an independent offline checker, with strict full-frame validation semantics.
+
+`DigitalInput` is a bounded set of independent whole-bit drives; `SimulationName`
+shares safe identifier tokens across configuration and transport. `CosimProtocol`
+is the pure C++ parser for exact scheduled releases. These helpers contain no
+OMNeT++ dependency. The digital input, observation and timing contract is in
+`omnet/docs/digital-inputs-and-timing.md`.

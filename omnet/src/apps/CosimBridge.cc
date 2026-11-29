@@ -1,4 +1,4 @@
-#include "../can/CanPayload.h"
+#include "../can/CosimProtocol.h"
 #include "CanMessages.h"
 
 #include <omnetpp.h>
@@ -22,10 +22,11 @@ private:
     cMessage* barrier = nullptr;
     std::ostringstream deliveries;
     unsigned long sequence = 0;
+    bool precise = false;
 
     void reply(const std::string& response);
     void receiveStep();
-    void submitFrame(const std::string& line);
+    void submitFrame(const ScheduledFrame& frame);
     void recordDelivery(CanEvent* event);
 
 protected:
@@ -41,30 +42,13 @@ void CosimBridge::reply(const std::string& response) {
         throw cRuntimeError("ZMQ send failed");
 }
 
-void CosimBridge::submitFrame(const std::string& line) {
-    std::istringstream input(line);
-    std::string ecu, hex;
-    long id;
-
-    if (!(input >> ecu >> id >> hex) || id < 0 || id > 0x7ff)
-        throw cRuntimeError("Invalid frame");
-
-    if (ecu != "Powertrain_ECU" && ecu != "Chassis_ECU" && ecu != "ADAS_ECU" && ecu != "Body_ECU")
-        throw cRuntimeError("Invalid ECU");
-
-    CanFrame frame;
-    try {
-        frame = parseHexFrame(id, hex);
-    } catch (const std::invalid_argument& error) {
-        throw cRuntimeError("Invalid frame: %s", error.what());
-    }
-
-    auto* event = frameEvent("cosimTx", "tx_request", frame);
-    event->setEcu(ecu.c_str());
-    const auto uid = ecu + ':' + std::to_string(sequence++);
+void CosimBridge::submitFrame(const ScheduledFrame& scheduled) {
+    auto* event = frameEvent("cosimTx", "tx_request", scheduled.frame);
+    event->setEcu(scheduled.ecu.c_str());
+    const auto uid =
+        scheduled.uid.empty() ? scheduled.ecu + ':' + std::to_string(sequence++) : scheduled.uid;
     event->setFrameUid(uid.c_str());
-
-    send(event, "tx");
+    sendDelayed(event, SimTime(scheduled.releaseNs, SIMTIME_NS) - simTime(), "tx");
 }
 
 void CosimBridge::receiveStep() {
@@ -83,19 +67,16 @@ void CosimBridge::receiveStep() {
         return;
     }
 
-    std::istringstream header(line);
-    std::string command;
-    long long target;
-
-    if (!(header >> command >> target) || command != "STEP" ||
-        SimTime(target, SIMTIME_NS) <= simTime())
-        throw cRuntimeError("Invalid step header");
-
-    while (std::getline(input, line))
-        if (!line.empty())
-            submitFrame(line);
-
-    scheduleAt(SimTime(target, SIMTIME_NS), barrier);
+    StepRequest request;
+    try {
+        request = parseStep(std::string(buffer, length), simTime().inUnit(SIMTIME_NS));
+    } catch (const std::invalid_argument& error) {
+        throw cRuntimeError("Invalid step: %s", error.what());
+    }
+    precise = request.precise;
+    for (const auto& frame : request.frames)
+        submitFrame(frame);
+    scheduleAt(SimTime(request.targetNs, SIMTIME_NS), barrier);
 }
 
 void CosimBridge::recordDelivery(CanEvent* message) {
@@ -103,7 +84,16 @@ void CosimBridge::recordDelivery(CanEvent* message) {
     if (std::string(event->getEventType()) != "rx_delivery")
         throw cRuntimeError("Expected delivery");
 
-    deliveries << event->getCanId() << ' ' << payloadHex(eventFrame(*event)) << '\n';
+    const auto hex = payloadHex(eventFrame(*event));
+    if (precise) {
+        auto token = [](const char* value) { return value[0] ? value : "-"; };
+        deliveries << "RX " << event->getAcceptedTimeNs() << ' ' << event->getReleaseTimeNs() << ' '
+                   << event->getCanId() << ' ' << (hex.empty() ? "-" : hex) << ' '
+                   << token(event->getSourceEcu()) << ' ' << token(event->getEcu()) << ' '
+                   << token(event->getFrameUid()) << ' ' << event->getAttempt() << '\n';
+    } else {
+        deliveries << event->getCanId() << ' ' << hex << '\n';
+    }
 }
 
 void CosimBridge::initialize() {
@@ -127,7 +117,9 @@ void CosimBridge::handleMessage(cMessage* message) {
     }
 
     if (simTime() != SIMTIME_ZERO) {
-        reply("OK\n" + deliveries.str());
+        const auto header =
+            precise ? "OK2 " + std::to_string(simTime().inUnit(SIMTIME_NS)) + '\n' : "OK\n";
+        reply(header + deliveries.str());
         deliveries.str("");
         deliveries.clear();
     }

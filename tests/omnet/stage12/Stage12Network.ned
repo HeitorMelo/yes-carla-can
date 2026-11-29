@@ -8,10 +8,14 @@ simple Stage12Fixture
         double faultAt @unit(s) = default(0.000034001s);
         string ecu = default("Chassis_ECU");
         bool dominant = default(true);
+        string digitalSpecs = default(""); // time_ns,source,dominant,duration_bits
+        int digitalStartNs = default(10001);
+        string digitalBits = default(""); // literal whole-bit waveform, 1 means dominant
         string sampleSpecs = default(""); // time_ns,ECU,dominant entries separated by semicolons
         @class(Stage12Fixture);
     gates:
         output sample;
+        output digital;
 }
 
 network Stage12Network
@@ -41,4 +45,5 @@ network Stage12Network
         bus.rxOut++ --> actuator.rx;
         bus.bitTap --> observer.observe;
         fixture.sample --> bus.sampleFaultIn;
+        fixture.digital --> bus.digitalIn++;
 }

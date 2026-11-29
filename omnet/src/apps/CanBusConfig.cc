@@ -1,6 +1,7 @@
 #include "CanBusModule.h"
 
 #include <algorithm>
+#include <limits>
 #include <set>
 #include <sstream>
 
@@ -11,19 +12,26 @@ namespace canlab {
 void CanBusModule::initialize() {
     // Bus timing and queue capacity.
     bitDuration = SimTime(par("bitDuration"));
-    if (bitDuration <= SIMTIME_ZERO)
-        throw cRuntimeError("bitDuration must be positive (configured %s)",
-                            par("bitDuration").str().c_str());
+    if (bitDuration < SimTime(2, SIMTIME_NS) ||
+        bitDuration != SimTime(bitDuration.inUnit(SIMTIME_NS), SIMTIME_NS))
+        throw cRuntimeError(
+            "bitDuration must be an integral number of nanoseconds, at least 2 (configured %s)",
+            par("bitDuration").str().c_str());
 
     const auto configuredQueueDepth = par("maxQueueDepth").intValue();
     if (configuredQueueDepth <= 0)
         throw cRuntimeError("maxQueueDepth must be positive");
     maxQueueDepth = static_cast<size_t>(configuredQueueDepth);
+    for (const auto* limit : {"maxDigitalSources", "maxDigitalBits"}) {
+        const auto value = par(limit).intValue();
+        if (value <= 0 || value > std::numeric_limits<unsigned>::max())
+            throw cRuntimeError("digital input limits must be positive unsigned integers");
+    }
 
     // Controller registry and initial confinement state.
     nodeNames = cStringTokenizer(par("ecuNames").stringValue(), ",").asVector();
     for (const auto& name : nodeNames)
-        if (!nodes.emplace(name, Node{}).second)
+        if (!simulationToken(name) || !nodes.emplace(name, Node{}).second)
             throw cRuntimeError("duplicate ECU name: %s", name.c_str());
 
     if (nodeNames.empty())

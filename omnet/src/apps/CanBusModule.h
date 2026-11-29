@@ -3,6 +3,7 @@
 
 #include "../can/CanBus.h"
 #include "../can/CanNode.h"
+#include "../can/DigitalInput.h"
 #include <deque>
 #include <fstream>
 #include <omnetpp.h>
@@ -23,7 +24,9 @@ private:
         CanFrame frame;
         std::string ecu;
         std::string uid;
+        std::string sourceEcu;
         unsigned attempt = 0;
+        std::int64_t releaseTimeNs = -1;
     };
 
     struct ReceiverError {
@@ -39,6 +42,7 @@ private:
     struct Node {
         CanNode can;
         PendingFrame recoveryFrame;
+        PendingFrame receiveContext;
         omnetpp::simtime_t eligibleAt = SIMTIME_ZERO;
     };
 
@@ -57,6 +61,12 @@ private:
 
     // Shared-bus timing and the current attempt's state.
     omnetpp::simtime_t bitStartTime;
+    omnetpp::simtime_t idleSince = SIMTIME_ZERO;
+    bool clockPaused = true;
+    DigitalInput digital;
+    void acceptDigital(CanEvent* input);
+    void pauseClock();
+    void observeSample(bool dominant, const NodeSamples& samples);
     bool attackDominant = false;
     bool attackNextBit = false;
     bool busy = false;
@@ -70,13 +80,15 @@ private:
     // Node state and reception (CanBusNodes.cc).
     CanController& controller(const std::string& ecu);
     NodeSamples sampleNodes(bool dominant);
+    PendingFrame currentSource() const;
+    void updateReceiveContexts();
     std::vector<ReceiverError> receiverErrors(const NodeSamples& samples) const;
     void commitReceivers(const NodeSamples& samples);
     bool hasRecovery() const;
     void commitRecoveries(const NodeSamples& samples);
     void commitTransmissions(const NodeSamples& samples);
     bool busReserved() const;
-    void sendDelivery(int gateIndex, const CanFrame& receivedFrame);
+    void sendDelivery(int gateIndex, const PendingFrame& accepted);
 
     // Error signaling, recovery and retry (CanBusErrors.cc).
     void commitErrors(const NodeSamples& samples, const std::vector<ReceiverError>& errors);
@@ -104,7 +116,8 @@ private:
     void writeTrace(const char* eventName, const char* reason, int bit = -1, const char* field = "",
                     unsigned tecBefore = 0, unsigned recBefore = 0,
                     const PendingFrame* frame = nullptr);
-    void sendWireObservation(const char* type, bool dominant = false);
+    void sendWireObservation(const char* type, bool dominant = false,
+                             omnetpp::simtime_t duration = SIMTIME_ZERO);
 
 protected:
     void initialize() override;
