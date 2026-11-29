@@ -62,7 +62,6 @@ private:
     bool busy = false;
     bool failed = false;
     size_t attemptBitIndex = 0;
-    size_t recoveryBitLimit = 0;
     size_t maxQueueDepth = 0;
     omnetpp::simtime_t bitDuration;
     omnetpp::cMessage* event = nullptr;
@@ -82,11 +81,13 @@ private:
     // Error signaling, recovery and retry (CanBusErrors.cc).
     void commitErrors(const NodeSamples& samples, const std::vector<ReceiverError>& errors);
     void commitArbitration(const NodeSamples& samples);
+    void blockBusOff(const std::string& ecu, int index, const char* field, unsigned beforeTec,
+                     unsigned beforeRec);
     void beginNodeError(const std::string& ecu, ErrorKind kind, bool transmitter,
-                        const char* reason, int index, const char* field);
+                        const char* reason, int index, const char* field,
+                        TransmitErrorContext context = {});
 
     // Queue admission and attempt selection (CanBusQueue.cc).
-    void validateSameIdContenders() const;
     void requeueHead(const PendingFrame& frame);
     void acceptRequest(CanEvent* request);
     void beginAttempt();
@@ -96,7 +97,6 @@ private:
     void scheduleSample();
     void resolveBit();
     void finishAttempt();
-    void validateResolvedFrame(bool includeIntermission) const;
     void scheduleBusStart(omnetpp::simtime_t when);
     void handleSampleOverride(CanEvent* fault);
 

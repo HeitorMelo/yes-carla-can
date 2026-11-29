@@ -116,12 +116,14 @@ The joint implementation plan for Stages 1 and 2 is in
 |---|---|---|
 | 1 — complete for selected profile | Define event ordering, node outcomes, input contract, and supported error sequences. | Frozen whole-bit contract, referenced transition rules and explicit unsupported cases. |
 | 2 — complete for selected profile | Extend per-node reception and error recovery, including passive-only continuation. | Reproducible receiver-local and passive-transmitter cases, independent recovery, retries, ordering and participation checks. |
-| 3 | Extend confinement, signaling, and supported concurrent-node behavior. | Recorded bus events explain counter changes, state transitions, retry decisions, and bus-off participation for each supported sequence. |
-| 4 | Correct and distinguish receiver and transmitter frame-completion points. | Independent traces establish the specified completion timing and preserve distinct outcomes where applicable. |
+| 3 — selected profile implemented | Local recovery restarts, overload, extended dominance, confinement context and concurrent streams. | Focused traces establish counter updates, retry identity, recovery bus-off and independent node outcomes; see the current whole-bit contract. |
+| 4 — selected profile complete | Receiver acceptance at EOF bit 6 and transmitter success at bit 7. | Healthy timing and late-EOF cases preserve accepted deliveries across a failed transmit attempt and retry. |
 | 5 | Complete passive observation across bus states and retain precise timestamps. | Observer-on/off protocol results agree and trace records cover the declared observation scope. |
 | 6 | Integrate the verified subset with CARLA. | Standalone and stepped network execution agree on matching inputs and boundaries; CARLA receives only modeled deliveries. |
 
 Stage 1–2 evidence and its reproduction command are in the
 [completion record](stages-1-2-node-bus-plan.md). Acceptance evidence for
-Stages 3–6 remains future work. The selected assumptions and limitations are
-explicit; Stage 1–2 completion does not imply those later capabilities.
+Stages 5–6 remains future work. The 2026-11-29 review step 4 adds the selected
+Stage 3–4 transitions and completion rules; reproduce with the same checker.
+The current assumptions and remaining admission/physical limitations are
+explicit in [the contract](whole-bit-can-contract.md).

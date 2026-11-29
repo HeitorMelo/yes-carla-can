@@ -1,11 +1,14 @@
-# Whole-bit CAN contract: Stages 1–2
+# Whole-bit CAN contract
 
 ## Status and boundary
 
-This is the selected Stage 1–2 profile, frozen on 2026-11-28. Its verification
-command is `python3 tools/check_can_stages12.py`. The [joint plan](stages-1-2-node-bus-plan.md)
-records closure; the [roadmap](bit-level-simulation-requirements.md) retains
-Stages 3–6. This profile is a functional digital subset, not ISO certification.
+The Stage 1–2 baseline was frozen on 2026-11-28. The 2026-11-29 review step 4
+extends that baseline with recovery transitions and independent completion.
+This document describes the current implementation. Verify it with
+`python3 tools/check_can_stages12.py`; the command keeps its original name.
+The [joint plan](stages-1-2-node-bus-plan.md) records historical closure, and the
+[review](general-can-model-review.md) records the follow-up work. This remains
+a functional digital subset, not ISO certification.
 
 Use one ideal shared bus, standard 11-bit Classical CAN data frames, DLC 0–8,
 and 2 microsecond bits by default. Dominant wins resolution. Controllers own
@@ -16,8 +19,8 @@ may store their logically separate FIFO queues in one container.
 The reference is [Bosch CAN Specification 2.0](https://tekeye.uk/downloads/can2spec.pdf),
 Part B: error frame (printed pages 50–51), interframe spacing (53–54), error
 handling (59–60) and confinement (61–63). Those sections support the selected
-flag/recovery and counter rules below. The reference's separate receive and
-transmit completion positions are deliberately deferred to Stage 4.
+flag/recovery and counter rules below. Message validation follows Part B,
+printed page 57; overload and intermission follow pages 51–54.
 
 ## Sampling and event order
 
@@ -27,7 +30,7 @@ For each supported bit, the coordinator:
 2. Resolves the common dominant/recessive bus value once.
 3. Samples each node's decoder or recovery state and each transmitter's bit
    comparison. Decoder progress is local; no counter or application delivery
-   is committed until the normal receive and transmit observations are collected.
+   is committed until all frame and recovery observations are collected.
 4. Commits counter changes, deliveries, arbitration outcomes and error starts.
    New error drives take effect in the next bit, never the bit of detection.
 5. Advances to the next boundary.
@@ -55,12 +58,13 @@ bits until their recovery completes or eligible traffic starts.
   Entries must be unique, TEC in 0–256, REC in 0–255. Unspecified nodes start
   at zero. This initializes state; it does not demonstrate how that state arose.
 - `sampleFaultIn`: optional `sample_override` event for one configured,
-  eligible node. It replaces that node's next normal observed bit with the
+  eligible node. It replaces that node's next observed bit with the
   event's `dominant` value. Arrive before the sample; a same-time fault must
   have an earlier event priority. One pending override per node is allowed.
   It changes neither the shared bus nor other nodes' observations. Overrides
-  during shared error recovery, unknown nodes and duplicate pending overrides
-  fail explicitly. This is a digital observation fault, with no electrical claim.
+  on idle/detached or bus-off nodes, unknown nodes and duplicate pending
+  overrides fail explicitly. Frame, tail and recovery observations use the same
+  override boundary. This is a digital observation fault, with no electrical claim.
 - The existing whole-bit bus drive input affects the next normal bit interval.
   It remains separate from local observation faults. Idle and error-recovery
   interventions are rejected; arbitrary pulse timing is outside this profile.
@@ -80,15 +84,15 @@ recovery. Output gates select application deliveries, not physical participants.
 |---|---|
 | Eligible at a new SOF | Reset its decoder and join that attempt; recovering or bus-off nodes do not join. |
 | Lose arbitration | Retain the frame for a later attempt and continue as a receiver; no error-counter change. |
-| Valid receive | Deliver the decoded payload once to any connected application; adjust REC once. |
-| Successful transmit | Adjust TEC once; retain bus occupancy through three intermission bits. A still-passive transmitter waits eight more bits before initiating another frame. |
+| Valid receive | Accept at EOF bit 6; deliver once and adjust REC once. A later transmit failure does not retract acceptance. |
+| Successful transmit | Complete at EOF bit 7; adjust TEC once and retain bus occupancy through intermission. A still-passive transmitter waits eight more bits before initiating another frame. |
 | Detect ordinary receive error | Reject this copy, REC +1; start the node's active or passive flag on the next bit. |
 | Detect ordinary transmit error | Abort this attempt, TEC +8; start its flag unless bus-off. Queue the same UID for retry with an incremented attempt number. |
-| Active flag | Drive dominant and sample six bits; an unexpected recessive sample is unsupported. Then release the bus and observe the delimiter. |
+| Active flag | Drive six dominant bits. A local recessive observation reports a flag bit error, applies the role-specific +8 and starts a new flag after commit. |
 | Passive flag | Drive recessive and observe until six consecutive equal sampled bits have occurred. Other nodes may continue a valid frame or signal their own errors. |
-| Delimiter, before first recessive | Continue observing; ordinary flag superposition is allowed. A receiver observing dominant immediately after its own flag adds REC +8 once. More than seven waiting dominant bits is an unsupported extended sequence. |
-| Delimiter, after first recessive | Require seven further recessive bits, then enter intermission. Dominant inside this continuation is unsupported. |
-| Intermission | Require three recessive bits. Dominant here is unsupported; overload behavior is deferred. |
+| Delimiter, before first recessive | Observe overlap and extended dominant runs. First-after-error-flag and repeated-run counter context is reported locally. There is no artificial convergence timeout. |
+| Delimiter, after first recessive | A middle dominant bit reports a form error and restarts signaling. A dominant eighth delimiter bit starts overload without an initial counter increase. |
+| Intermission | Dominant in bits 1–2 starts overload; dominant in bit 3 is a new receive SOF. Three recessive bits complete recovery. |
 | Recovery complete | Reset only this node's decoder. A passive former transmitter waits eight additional bits before retry. The node may join reception at the next new SOF, never inside the existing frame. |
 | Bus-off | No transmission, ACK, flag drive or automatic recovery. Remove pending frames and reject new requests with trace reasons. |
 
@@ -100,9 +104,8 @@ for REC >=128 this model selects the reference-permitted value 119.
 
 A passive transmitter's missing ACK initially leaves TEC unchanged. If a
 dominant sample is subsequently observed during its passive flag, add TEC +8
-once and record that context. The integrated missing-ACK case in this milestone
-has no eligible accepting receivers; the core checker also covers the dominant
-context. Missing ACK by itself must not be presented as causing bus-off.
+once and record that context. Receivers can accept while that transmitter
+recovers and retries. Missing ACK by itself does not cause bus-off.
 
 The logical queue policy is bounded admission with drop-newest when full,
 per-ECU FIFO heads in arbitration, and failed attempts ahead of their ECU's
@@ -118,25 +121,37 @@ a passive transmitter's suspension; that transmitter can receive their frames.
 | Passive receiver observation fault | Only that receiver rejects its copy; unaffected receivers can deliver it. The affected node recovers and accepts a later frame. |
 | Active receiver observation fault | It starts a flag; other receivers and the transmitter detect their own sampled errors later. Their flags can start on different bits. |
 | Passive transmitter observation fault before CRC | It releases the bus; receivers continue decoding and can detect their own errors and start active flags. Each node completes its own recovery; the transmitter suspends and retries. |
-| Missing ACK | An active transmitter counts the error; an isolated passive transmitter obeys the ACK exception and retries after recovery/suspension. |
+| Missing ACK | The transmitter applies its local ACK result and counter context; accepting receivers continue independently during passive signaling. |
+| Late EOF mismatch | Receiver acceptance at bit 6 persists if a transmitter rejects bit 7. The retry retains its UID and can produce another accepted copy. |
+| Recovery disturbance | Flag bit errors, delimiter errors and extended dominance update the affected node; counters can reach passive or bus-off during recovery. |
+| Overload | Six dominant flag bits and delimiter delay further admission; initial overload detection does not change TEC/REC or undo earlier success. |
+| Concurrent same-ID frames | Independent streams either succeed together or detect mismatches and signal errors; the coordinator does not preselect by payload. |
 | Seeded bus-off state or threshold crossing | Existing participation guards block requests, ACK and flag drives; queued frames are removed. This is not a full escalation experiment. |
 
-## Explicit unsupported outcomes and later work
+## Recovery counter context and remaining scope
 
-Differing concurrent frames with the same ID, errors while multiple transmitters
-remain, arbitration-error combinations, EOF/intermission errors, and accepting
-receivers during passive missing ACK fail explicitly. So do dominant delimiter
-or intermission violations, extended dominant overlaps, and frame completion
-during shared error recovery. Ordinary staggered flags and the selected
-passive/active response above are supported; arbitrary repeated-error and
-confinement sequences remain Stage 3.
+A delimiter restart applies an ordinary role-specific error update. Flag bit
+errors and extended dominance use the +8 signaling update. Counter changes
+are committed after all nodes sample; a bus-off transition immediately stops
+drive and removes that ECU's pending retry and later queued frames. No
+additional retry is enqueued for each recovery restart.
 
-Stage 2 currently accepts receivers and transmitters on the seventh EOF sample.
-Stage 4 must introduce distinct completion positions and their associated
-outcomes. Continuous observation is Stage 5. CARLA delivery timestamps, step
-agreement and performance are Stage 6. Analog waveforms, independent clocks,
-sub-bit pulses, CAN FD, remote/extended frames and overload frames are outside
-this selected profile.
+Overload signaling reuses the flag/delimiter machinery and drives dominant even
+for passive nodes. The implementation responds to observed overload conditions;
+it does not request overloads for application buffer pressure. It does not impose
+a two-frame cap on externally repeated overload conditions. The passive ACK
+exception ends when a dominant passive-flag sample is observed, and is charged
+only once for that flag.
+
+The shared adapter admits FIFO heads at a new scheduled SOF. Local receivers
+recognize SOF in intermission bit 3; joining a pending transmitter midway into
+another source's SOF is outside the present admission API. Automatic bus-off
+recovery remains disabled. CAN FD, remote/extended frames, analog waveforms,
+independent clocks and sub-bit pulses remain outside this profile.
+
+Continuous bus observation remains Stage 5. Exact CARLA delivery timestamps,
+step agreement and performance remain Stage 6. The batch codec is an offline
+validation helper; it no longer gates per-node delivery or transmit success.
 
 ## Reserved field and local ACK interpretation
 
@@ -146,7 +161,7 @@ in destuffing and CRC verification. RTR and IDE remain outside this profile.
 
 A transmitter decides ACK from its own observed sample, including a configured
 local observation override. Recessive means ACK error; dominant means ACK was
-observed. Final coordinator format guards explicitly skip ACK validation so a
-shared-wire check cannot override that decision. Offline decoding still requires
-a dominant ACK by default. This does not expand the unsupported passive-ACK
-completion sequences listed above.
+observed. No shared-wire format guard can override that local outcome.
+Offline decoding still requires
+a dominant ACK by default. Concurrent acceptance and retry are modeled as
+separate local outcomes.

@@ -49,7 +49,7 @@ enum class DecodeStatus {
     ExtraBits
 };
 
-enum class ReceiveEvent { None, AckEligible, ErrorDetected, FrameComplete };
+enum class ReceiveEvent { None, AckEligible, ErrorDetected, FrameComplete, Overload, StartOfFrame };
 enum class AckCheck { RequireDominant, Skip };
 
 struct DecodeResult {
@@ -88,6 +88,8 @@ private:
         ACK,
         ACK_Delimiter,
         EOF_Field,
+        EOF_Last,
+        Intermission,
         Complete,
         Failed
     };
@@ -114,7 +116,7 @@ public:
     // Input is resolved bus samples; true means dominant. With requireAck=true
     // supply through EOF (and intermission by default). With false supply only
     // through CRC delimiter to decide ACK eligibility before the ACK slot.
-    // Set requireIntermission=false to validate/deliver at EOF.
+    // Set requireIntermission=false for offline validation through all seven EOF bits.
     // AckCheck::Skip checks frame format without asserting a shared ACK;
     // callers must already have checked each transmitter's observed ACK.
     static DecodeResult decodeBusBits(const std::vector<bool>& busDominant, bool requireAck = true,

@@ -43,6 +43,8 @@ def outcomes(rows):
         "tx_blocked_bus_off",
         "receiver_error_context",
         "ack_counter_context",
+        "recovery_transition",
+        "overload_started",
     }
     ignored = {"run", "run_number", "seed", "queue_depth"}
     return Counter(
@@ -78,7 +80,7 @@ class Checks:
         ]
         for key, value in settings.items():
             if isinstance(value, str) and key.endswith(
-                ("frameSpecs", "ecuNames", "initialCounters")
+                ("frameSpecs", "ecuNames", "initialCounters", "sampleSpecs")
             ):
                 value = json.dumps(value)
             command.append(f"--{key}={value}")
@@ -117,6 +119,7 @@ class Checks:
         self.check_active_receiver()
         self.check_bus_off()
         self.check_admission(healthy)
+        self.check_recovery_and_completion()
         self.check_original()
         (self.output / "summary.json").write_text(json.dumps(self.results, indent=2) + "\n")
 
@@ -128,6 +131,10 @@ class Checks:
             len(events(healthy, "actuator_update")) == 3, "only gateway application output needed"
         )
         require(not events(healthy, "receiver_error"), "healthy: no errors")
+        tx_times = {r["frame_uid"]: r["time_ns"] for r in events(healthy, "tx_success")}
+        require(all(r["time_ns"] == tx_times[r["frame_uid"]] - 2000
+                    for r in events(healthy, "rx_accept")),
+                "receive acceptance precedes transmit success by one bit")
         off = self.run("observer-off", {"**.observer.enabled": "false"})
         require(outcomes(off) == outcomes(healthy), "observer changed protocol outcomes")
         reversed_nodes = self.run("reversed-nodes", {"**.bus.ecuNames": ",".join(reversed(NODES))})
@@ -291,7 +298,7 @@ class Checks:
         other_success = events(during_suspend, "tx_success", "Chassis_ECU")[0]
         require(
             any(
-                r["can_id"] == 0x124 and r["time_ns"] == other_success["time_ns"]
+                r["can_id"] == 0x124 and r["time_ns"] == other_success["time_ns"] - 2000
                 for r in events(during_suspend, "rx_accept", "Powertrain_ECU")
             ),
             "suspended transmitter must receive traffic released during its wait",
@@ -329,11 +336,14 @@ class Checks:
             not [r for r in events(noack, "node_flag_started") if r["ecu"] != NODES[0]],
             "bus-off receivers must not signal",
         )
-        self.run(
-            "passive-ack-acceptance-unsupported",
+        passive_ack = self.run(
+            "passive-ack-independent-acceptance",
             {"**.bus.initialCounters": "Powertrain_ECU,128,0", "**.bus.ackEnabled": "false"},
-            "unsupported passive missing ACK with accepting receivers",
         )
+        require(events(passive_ack, "rx_accept") and not events(passive_ack, "tx_success"),
+                "accepting receivers must coexist with passive missing-ACK retries")
+        require(all(r["tec_after"] == 128 for r in events(passive_ack, "ack_error")),
+                "passive missing ACK without dominant flag context preserves TEC")
 
         busoff = self.run(
             "bus-off-transmitter",
@@ -401,11 +411,15 @@ class Checks:
             rejected[0]["frame_uid"] not in {r["frame_uid"] for r in events(pressure, "rx_accept")},
             "rejected frame delivered",
         )
-        self.run(
-            "same-id-unsupported",
+        identical = self.run("identical-same-id", {"**.other.frameSpecs": "0x123,0,0,1,55"})
+        require(len(events(identical, "tx_success")) == 4 and not events(identical, "bit_error"),
+                "identical simultaneous transmitters complete independently without errors")
+        conflict = self.run(
+            "same-id-independent-errors",
             {"**.other.frameSpecs": "0x123,0,0,1,aa"},
-            "unsupported simultaneous same-ID",
         )
+        require(events(conflict, "bit_error") and events(conflict, "retry_scheduled"),
+                "same-ID streams interact through bits and retry, not metadata rejection")
         self.run(
             "bad-initial-state",
             {"**.bus.initialCounters": "Powertrain_ECU,-1,0"},
@@ -416,6 +430,93 @@ class Checks:
             {"**.fixture.enabled": "true", "**.bus.initialCounters": "Chassis_ECU,256,0"},
             "sample_override requires",
         )
+
+    def check_recovery_and_completion(self):
+        # One whole-bit observation fault; no extra bus participant or driver.
+        late = self.run("last-eof-transmitter", {
+            "**.fixture.enabled": "true",
+            "**.fixture.ecu": '"Powertrain_ECU"',
+            "**.fixture.faultAt": "104001ns",
+        })
+        first_uid = events(late, "tx_attempt")[0]["frame_uid"]
+        first_accepts = [r for r in events(late, "rx_accept")
+                         if r["attempt"] == 1 and r["frame_uid"] == first_uid]
+        errors = events(late, "bit_error", "Powertrain_ECU")
+        require(len(first_accepts) == 4 and all(r["time_ns"] == 102002 for r in first_accepts),
+                "receivers accept at EOF bit six before the late transmitter fault")
+        require(errors[0]["time_ns"] == 104002 and errors[0]["tec_after"] == 8,
+                "transmitter rejects only at the seventh EOF sample")
+        require(not [r for r in events(late, "tx_success") if r["attempt"] == 1
+                     and r["frame_uid"] == first_accepts[0]["frame_uid"]],
+                "late failure must not turn into transmit success")
+        require(any(r["frame_uid"] == first_accepts[0]["frame_uid"] and r["attempt"] == 2
+                    for r in events(late, "rx_accept")),
+                "accepted first copy persists and retry can produce another accepted copy")
+        reverse = self.run("last-eof-reversed", {
+            "**.fixture.enabled": "true",
+            "**.fixture.ecu": '"Powertrain_ECU"',
+            "**.fixture.faultAt": "104001ns",
+            "**.bus.ecuNames": ",".join(reversed(NODES)),
+        })
+        require(outcomes(late) == outcomes(reverse), "late completion depends on node iteration order")
+
+        recovering = self.run("recovery-flag-bit-error", {
+            "**.fixture.enabled": "true",
+            "**.fixture.sampleSpecs": "34001,Chassis_ECU,1;36001,Chassis_ECU,0",
+        })
+        transition = [r for r in events(recovering, "recovery_transition")
+                      if r["reason"] == "flag_bit_error"]
+        require(len(transition) == 1 and (transition[0]["rec_before"], transition[0]["rec_after"]) == (1, 9),
+                "active-flag mismatch increments receiver REC by eight")
+        require(events(recovering, "tx_success"), "restarted flag must eventually recover and retry")
+
+        delimiter = self.run("recovery-delimiter-error", {
+            "**.fixture.enabled": "true",
+            "**.fixture.sampleSpecs": "34001,Chassis_ECU,1;62001,Chassis_ECU,1",
+        })
+        transition = [r for r in events(delimiter, "recovery_transition")
+                      if r["reason"] == "delimiter_form_error"]
+        require(transition and transition[0]["rec_after"] - transition[0]["rec_before"] == 1,
+                "middle delimiter disturbance increments REC and restarts error signaling")
+        require(events(delimiter, "tx_success"), "delimiter restart must recover and retry")
+
+        overload = self.run("normal-intermission-overload", {
+            "**.fixture.enabled": "true",
+            "**.fixture.faultAt": "106001ns",
+        })
+        require(events(overload, "overload_started") and len(events(overload, "tx_success")) == 3,
+                "intermission overload delays admission without invalidating successful traffic")
+        require(not events(overload, "receiver_error") and not events(overload, "bit_error"),
+                "ordinary overload initiation must not increment error counters")
+
+        arbitration = self.run("arbitration-stuff-exception", {
+            "**.fixture.enabled": "true",
+            "**.fixture.ecu": '\"Powertrain_ECU\"',
+            "**.fixture.faultAt": "10001ns",
+            "**.sender.frameSpecs": "0x000,1000000,0,1,55",
+        })
+        error = events(arbitration, "bit_error", "Powertrain_ECU")[0]
+        require(error["reason"] == "arbitration_stuff_error" and error["tec_after"] == 0,
+                "arbitration stuff exception is classified locally without a TEC increase")
+        require(events(arbitration, "tx_success"), "arbitration stuff error must recover and retry")
+
+        samples = ["34001,Powertrain_ECU,1"] + [
+            f"{at},Powertrain_ECU,1" for at in range(36001, 62002, 2000)
+        ]
+        busoff = self.run("bus-off-during-recovery", {
+            "**.fixture.enabled": "true",
+            "**.fixture.sampleSpecs": ";".join(samples),
+            "**.bus.initialCounters": "Powertrain_ECU,240,0",
+        })
+        transition = [r for r in events(busoff, "recovery_transition")
+                      if r["reason"] == "extended_dominant_run"]
+        require(transition and (transition[0]["tec_before"], transition[0]["tec_after"]) == (248, 256),
+                "long dominant recovery counts from observations and reaches bus-off")
+        require(len(events(busoff, "bus_off")) == 1 and not events(busoff, "tx_success"),
+                "recovery bus-off immediately blocks all later transmit attempts")
+        require(any(r["reason"] == "pending_frame_removed"
+                    for r in events(busoff, "tx_blocked_bus_off")),
+                "recovery bus-off removes the already queued retry")
 
     def check_original(self):
         original = self.run("original-baseline", original=True)

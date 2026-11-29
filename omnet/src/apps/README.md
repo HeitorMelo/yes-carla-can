@@ -44,11 +44,10 @@ once, then commits recovery, errors, arbitration and completion. `beginBit` chec
 local `reservesBus` results before finishing an attempt or admitting queued work.
 Idle sampling stops when no recovery or queued work remains.
 
-Each transmitter reports its own completion; each receiver reports acceptance.
-The current profile still uses the seventh EOF bit for both. One contender's
-field labels traces and bounded error checks only. Attempt failure suppresses
-success under the existing profile; same-ID conflicts and broader divergent
-completion sequences remain explicitly unsupported.
+Each receiver accepts at EOF bit 6; each transmitter completes at EOF bit 7.
+Receive delivery is final even if a later sample makes the transmitter retry.
+The attempt's failure flag is diagnostic; it cannot veto another node's success.
+Batch decoding is an offline check and does not gate local protocol outcomes.
 
 ## Network applications
 
@@ -67,9 +66,9 @@ policy.
 
 The bus resolves simultaneous FIFO heads bit by bit. Arbitration losers retain
 their frames for retry without a counter penalty. Identical same-ID frames can
-proceed together; differing same-ID payloads are rejected as unsupported.
-Receiver validation precedes delivery at EOF, and the trace records the full
-resolved frame, including intermission. A no-ACK control checks error reporting
+complete together. Differing payloads interact through their node-owned streams,
+bit mismatches and local error responses. Receive validation precedes delivery;
+transmit success and completed bus intervals are recorded separately. A no-ACK control checks error reporting
 and retries without any successful delivery.
 
 The model uses ideal synchronized sampling. Each node observes its own flag,
@@ -77,13 +76,15 @@ delimiter and intermission; there is no fixed global error-recovery timeout or
 blanket decoder reset. A passive receiver can recover while unaffected nodes
 finish a frame. A passive transmitter can release the bus, observe independent
 receiver error responses, recover, suspend and retry. An isolated passive
-transmitter also obeys the missing-ACK counter exception. Unsupported delimiter
-violations, completion-boundary interactions and broader error combinations
-stop explicitly. See the frozen contract in `omnet/docs/whole-bit-can-contract.md`.
+transmitter also obeys the missing-ACK counter exception while unaffected
+receivers can accept. Delimiter and flag errors restart local signaling;
+extended dominance applies further counter updates. Overload and third-bit
+intermission SOF are explicit transitions. No fixed recovery horizon is imposed.
+See the current contract in `omnet/docs/whole-bit-can-contract.md`.
 
 The optional `initialCounters` parameter and `sampleFaultIn` input make focused
 experiments reproducible. `sample_override` changes one node's next local
-observed bit; it does not drive the shared bus. The normal topology leaves this
+observed bit, including during recovery; it does not drive the shared bus. The normal topology leaves this
 input unconnected. Run `python3 tools/check_can_stages12.py` for the current
 standalone checks, including seeded bus-off participation guards.
 

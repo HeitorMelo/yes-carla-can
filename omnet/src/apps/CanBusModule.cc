@@ -17,12 +17,12 @@ void CanBusModule::beginBit() {
         return;
     }
 
-    if (!busy && !queue.empty()) {
+    if (!busy && !busReserved() && !queue.empty()) {
         scheduleBusStart(simTime());
         return;
     }
 
-    if (busy || hasRecovery())
+    if (busy || busReserved() || hasRecovery())
         scheduleSample();
 }
 
@@ -48,9 +48,10 @@ void CanBusModule::resolveBit() {
 
     const auto resolution = CanBus::resolve(drives);
     const bool wasFailed = failed;
-    if (busy && !wasFailed) {
-        const auto& bit = nodes.at(contenders.front().ecu).can.transmitBit();
+    if (busy)
         sampledBusBits.push_back(resolution.dominant);
+    if (busy && !wasFailed && nodes.at(active.ecu).can.hasTransmitBit()) {
+        const auto& bit = nodes.at(contenders.front().ecu).can.transmitBit();
         if (attackDominant)
             writeTrace("attack_drive", "dominant_override", static_cast<int>(attemptBitIndex),
                        format::fieldName(bit.field));
@@ -72,35 +73,26 @@ void CanBusModule::resolveBit() {
     // and deliveries after every node has observed this same resolved bit.
     const auto samples = sampleNodes(resolution.dominant);
     const auto errors = receiverErrors(samples);
-    if (wasFailed)
-        for (const auto& ecu : nodeNames)
-            if (samples.at(ecu).received.event == ReceiveEvent::FrameComplete)
-                throw cRuntimeError("unsupported frame completion during error recovery");
-
     commitRecoveries(samples);
     commitErrors(samples, errors);
     commitArbitration(samples);
-    if (busy && !failed) {
-        commitReceivers(samples);
-        commitTransmissions(samples);
-    }
-
-    if (busy && ++attemptBitIndex > recoveryBitLimit)
-        throw cRuntimeError("unsupported error recovery did not converge");
+    commitReceivers(samples);
+    commitTransmissions(samples);
+    if (busy)
+        ++attemptBitIndex;
 
     event->setKind(BeginBit);
     scheduleAt(bitStartTime + bitDuration, event);
 }
 
 void CanBusModule::finishAttempt() {
-    if (!failed) {
-        validateResolvedFrame(true);
-        for (const auto& contender : contenders)
-            if (!nodes.at(contender.ecu).can.transmitSucceeded())
-                throw cRuntimeError("valid frame ended without an EOF completion event");
+    for (const auto& contender : contenders) {
+        if (!nodes.at(contender.ecu).can.transmitSucceeded())
+            continue;
 
-        const auto& ctl = controller(active.ecu);
-        writeTrace("frame_wire", "resolved_samples_complete", -1, "", ctl.tec(), ctl.rec());
+        const auto& ctl = controller(contender.ecu);
+        writeTrace("frame_wire", "resolved_samples_complete", -1, "", ctl.tec(), ctl.rec(),
+                   &contender);
     }
 
     for (const auto& ecu : nodeNames)
@@ -115,15 +107,6 @@ void CanBusModule::finishAttempt() {
     scheduleBusStart(simTime());
 }
 
-void CanBusModule::validateResolvedFrame(bool includeIntermission) const {
-    // Format guard only: transmitters already checked their own local ACK.
-    const auto decoded =
-        CanCodec::decodeBusBits(sampledBusBits, true, includeIntermission, AckCheck::Skip);
-    if (!decoded)
-        throw cRuntimeError("resolved CAN frame failed validation (status=%d); refusing delivery",
-                            static_cast<int>(decoded.status));
-}
-
 void CanBusModule::scheduleBusStart(simtime_t when) {
     event->setKind(StartBus);
     event->setSchedulingPriority(SHRT_MAX - 1);
@@ -133,10 +116,9 @@ void CanBusModule::scheduleBusStart(simtime_t when) {
 void CanBusModule::handleSampleOverride(CanEvent* message) {
     std::unique_ptr<CanEvent> fault(message);
     const std::string ecu = fault->getEcu();
-    if (std::string(fault->getEventType()) != "sample_override" || !nodes.count(ecu) || !busy ||
-        failed || !nodes.at(ecu).can.canOverrideSample()) {
-        throw cRuntimeError(
-            "sample_override requires one eligible node and a pending frame sample");
+    if (std::string(fault->getEventType()) != "sample_override" || !nodes.count(ecu) ||
+        !nodes.at(ecu).can.canOverrideSample()) {
+        throw cRuntimeError("sample_override requires one eligible node and a pending sample");
     }
 
     auto& node = nodes.at(ecu).can;

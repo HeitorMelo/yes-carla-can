@@ -7,7 +7,7 @@ namespace canlab {
 
 enum class ControllerState { ErrorActive, ErrorPassive, BusOff };
 enum class ErrorKind { Bit, Stuff, CRC, Form, Ack };
-enum class TxObservation { Match, ArbitrationLost, BitError, AckError };
+enum class TxObservation { Match, ArbitrationLost, BitError, StuffError, AckError };
 
 struct TransmitErrorContext {
     // True if a dominant bit was observed while the node sent its passive flag.
@@ -47,6 +47,8 @@ public:
     TxObservation observeTransmitBit(const Bit& transmitted, bool observedDominant) const;
     void transmitError(ErrorKind kind, TransmitErrorContext context = {});
     void receiveError(ErrorKind kind, ReceiveErrorContext context = {});
+    // Additional confinement events while already signaling; no ACK exception.
+    void signalingError(bool transmitter);
     void successfulTransmit();
     void successfulReceive();
 

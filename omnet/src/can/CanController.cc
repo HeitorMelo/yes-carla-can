@@ -25,7 +25,7 @@ TxObservation CanController::observeTransmitBit(const Bit& transmitted,
         return TxObservation::Match;
 
     if (!transmitted.dominant && transmitted.field == Field::Arbitration)
-        return TxObservation::ArbitrationLost;
+        return transmitted.stuffed ? TxObservation::StuffError : TxObservation::ArbitrationLost;
 
     return TxObservation::BitError;
 }
@@ -53,6 +53,13 @@ void CanController::receiveError(ErrorKind kind, ReceiveErrorContext context) {
     const bool flagError = context.dominantFirstBitAfterErrorFlag ||
                            (context.bitErrorDuringActiveErrorFlag && kind == ErrorKind::Bit);
     rec_ = std::min(255u, rec_ + (flagError ? 8u : 1u));
+}
+
+void CanController::signalingError(bool transmitter) {
+    if (transmitter)
+        transmitError(ErrorKind::Bit);
+    else
+        receiveError(ErrorKind::Bit, ReceiveErrorContext{true, false});
 }
 
 void CanController::successfulTransmit() {

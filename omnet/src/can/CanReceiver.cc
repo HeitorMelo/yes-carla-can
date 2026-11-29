@@ -137,11 +137,31 @@ ReceiveSampleResult CanReceiver::sample(bool busDominant, std::int64_t timeNs) {
             return fail(DecodeStatus::FormError, wireIndex, timeNs);
         }
 
-        if (--eofBitsRemaining_ == 0) {
-            phase_ = Phase::Complete;
+        if (--eofBitsRemaining_ == 1) {
+            phase_ = Phase::EOF_Last;
             return result(ReceiveEvent::FrameComplete, DecodeStatus::Valid, wireIndex, timeNs);
         }
 
+        return result(ReceiveEvent::None, DecodeStatus::NeedMore, wireIndex, timeNs);
+
+    case Phase::EOF_Last:
+        // Acceptance is already final. The seventh EOF bit is don't-care for
+        // receivers; transmitters check that bit independently.
+        phase_ = Phase::Intermission;
+        eofBitsRemaining_ = 3;
+        return result(ReceiveEvent::None, DecodeStatus::NeedMore, wireIndex, timeNs);
+
+    case Phase::Intermission:
+        if (busDominant) {
+            if (eofBitsRemaining_ > 1)
+                return result(ReceiveEvent::Overload, DecodeStatus::Valid, wireIndex, timeNs);
+
+            reset();
+            sample(true, timeNs); // the third intermission bit is the new SOF
+            return result(ReceiveEvent::StartOfFrame, DecodeStatus::NeedMore, 0, timeNs);
+        }
+        if (--eofBitsRemaining_ == 0)
+            phase_ = Phase::Complete;
         return result(ReceiveEvent::None, DecodeStatus::NeedMore, wireIndex, timeNs);
 
     case Phase::Idle:

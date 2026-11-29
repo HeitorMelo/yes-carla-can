@@ -47,13 +47,24 @@ CanBusModule::receiverErrors(const NodeSamples& samples) const {
 void CanBusModule::commitReceivers(const NodeSamples& samples) {
     for (const auto& ecu : nodeNames) {
         const auto& received = samples.at(ecu).received;
+        if (received.event == ReceiveEvent::Overload) {
+            auto& node = nodes.at(ecu);
+            node.recoveryFrame = active;
+            node.recoveryFrame.ecu = ecu;
+            node.can.beginOverload();
+            const auto& ctl = node.can.controller();
+            writeTrace("overload_started", "dominant_in_intermission", -1, "Intermission",
+                       ctl.tec(), ctl.rec(), &node.recoveryFrame);
+        }
+        if (received.event == ReceiveEvent::StartOfFrame)
+            nodes.at(ecu).can.commitReceive(samples.at(ecu));
         if (received.event != ReceiveEvent::FrameComplete)
             continue;
 
         auto& ctl = controller(ecu);
         const auto beforeTec = ctl.tec();
         const auto beforeRec = ctl.rec();
-        ctl.successfulReceive();
+        nodes.at(ecu).can.commitReceive(samples.at(ecu));
 
         PendingFrame record = active;
         record.ecu = ecu;
@@ -90,6 +101,38 @@ void CanBusModule::commitRecoveries(const NodeSamples& samples) {
                        "ErrorDelimiter", observed.tecBefore, observed.recBefore,
                        &node.recoveryFrame);
 
+        if (observed.event != RecoveryEvent::None) {
+            const char* reason = "";
+            switch (observed.event) {
+            case RecoveryEvent::FlagBitError:
+                reason = "flag_bit_error";
+                break;
+            case RecoveryEvent::DelimiterError:
+                reason = "delimiter_form_error";
+                break;
+            case RecoveryEvent::DominantRun:
+                reason = "extended_dominant_run";
+                break;
+            case RecoveryEvent::Overload:
+                reason = "overload_started";
+                break;
+            case RecoveryEvent::StartOfFrame:
+                reason = "sof_in_third_intermission_bit";
+                break;
+            case RecoveryEvent::None:
+                break;
+            }
+            writeTrace("recovery_transition", reason, -1, "Recovery", observed.tecBefore,
+                       observed.recBefore, &node.recoveryFrame);
+        }
+        if (observed.flagStarted) {
+            const auto& ctl = node.can.controller();
+            writeTrace("node_flag_started", node.can.drivesErrorFlag() ? "active" : "passive", -1,
+                       "ErrorFlag", ctl.tec(), ctl.rec(), &node.recoveryFrame);
+        }
+        if (observed.busOff)
+            blockBusOff(ecu, -1, "Recovery", observed.tecBefore, observed.recBefore);
+
         if (!observed.complete)
             continue;
 
@@ -97,8 +140,11 @@ void CanBusModule::commitRecoveries(const NodeSamples& samples) {
             node.eligibleAt = bitStartTime + bitDuration * (1 + observed.suspendBits);
 
         const auto& ctl = node.can.controller();
-        writeTrace("node_recovered", "delimiter_and_intermission_complete", -1, "Intermission",
-                   ctl.tec(), ctl.rec(), &node.recoveryFrame);
+        const char* reason = observed.event == RecoveryEvent::StartOfFrame
+                                 ? "sof_in_third_intermission_bit"
+                                 : "delimiter_and_intermission_complete";
+        writeTrace("node_recovered", reason, -1, "Intermission", ctl.tec(), ctl.rec(),
+                   &node.recoveryFrame);
     }
 }
 
@@ -108,7 +154,6 @@ void CanBusModule::commitTransmissions(const NodeSamples& samples) {
         if (!sample.transmitComplete)
             continue;
 
-        validateResolvedFrame(false);
         auto& node = nodes.at(contender.ecu).can;
         auto& ctl = node.controller();
         const auto beforeTec = ctl.tec();

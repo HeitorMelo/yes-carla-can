@@ -8,6 +8,7 @@ simple Stage12Fixture
         double faultAt @unit(s) = default(0.000034001s);
         string ecu = default("Chassis_ECU");
         bool dominant = default(true);
+        string sampleSpecs = default(""); // time_ns,ECU,dominant entries separated by semicolons
         @class(Stage12Fixture);
     gates:
         output sample;

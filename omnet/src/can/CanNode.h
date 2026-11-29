@@ -15,6 +15,7 @@ struct NodeObservation {
     TxObservation transmitted = TxObservation::Match;
     RecoveryObservation recovery;
     bool recovering = false;
+    std::int64_t timeNs = 0;
     bool transmitComplete = false;
     std::size_t transmitBitIndex = 0;
     Field transmitField = Field::SOF;
@@ -24,6 +25,9 @@ struct NodeRecoveryObservation {
     bool complete = false;
     bool ackCounterChanged = false;
     bool receiveCounterChanged = false;
+    RecoveryEvent event = RecoveryEvent::None;
+    bool flagStarted = false;
+    bool busOff = false;
     unsigned tecBefore = 0;
     unsigned recBefore = 0;
     unsigned suspendBits = 0;
@@ -72,7 +76,9 @@ public:
     void overrideNextSample(bool dominant);
 
     void commitTransmit(const NodeObservation& sample);
-    bool beginError(ErrorKind kind, bool transmitter);
+    void commitReceive(const NodeObservation& sample);
+    bool beginError(ErrorKind kind, bool transmitter, TransmitErrorContext context = {});
+    void beginOverload();
     NodeRecoveryObservation commitRecovery(const NodeObservation& sample);
 
 private:

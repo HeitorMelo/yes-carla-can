@@ -10,30 +10,6 @@ using namespace omnetpp;
 
 namespace canlab {
 
-void CanBusModule::validateSameIdContenders() const {
-    for (size_t i = 0; i < contenders.size(); ++i) {
-        for (size_t j = i + 1; j < contenders.size(); ++j) {
-            const auto& first = contenders[i];
-            const auto& second = contenders[j];
-
-            if (first.frame.id != second.frame.id)
-                continue;
-
-            const bool identical =
-                first.frame.dlc == second.frame.dlc &&
-                std::equal(first.frame.data.begin(), first.frame.data.begin() + first.frame.dlc,
-                           second.frame.data.begin());
-
-            if (identical)
-                continue;
-
-            throw cRuntimeError("unsupported simultaneous same-ID data conflict on "
-                                "0x%03x from %s and %s; no sender was preselected",
-                                first.frame.id, first.ecu.c_str(), second.ecu.c_str());
-        }
-    }
-}
-
 void CanBusModule::requeueHead(const PendingFrame& frame) {
     const auto nextForEcu =
         std::find_if(queue.begin(), queue.end(),
@@ -66,7 +42,7 @@ void CanBusModule::acceptRequest(CanEvent* message) {
 
     const auto activeCount =
         std::count_if(contenders.begin(), contenders.end(), [&](const PendingFrame& contender) {
-            return !nodes.at(contender.ecu).can.hasError();
+            return nodes.at(contender.ecu).can.transmitting();
         });
 
     if (queue.size() + activeCount >= maxQueueDepth) {
@@ -95,6 +71,10 @@ void CanBusModule::beginAttempt() {
     event->setSchedulingPriority(0);
     if (busy)
         return;
+    if (busReserved()) {
+        scheduleSample();
+        return;
+    }
 
     if (queue.empty()) {
         if (hasRecovery()) {
@@ -154,10 +134,6 @@ void CanBusModule::beginAttempt() {
         return;
     }
 
-    // Identical IDs transmit in lockstep only when their complete frames match.
-    // Reject conflicting frames instead of choosing a sender by queue order.
-    validateSameIdContenders();
-
     active = contenders.front();
     sampledBusBits.clear();
 
@@ -171,7 +147,6 @@ void CanBusModule::beginAttempt() {
     for (const auto& ecu : nodeNames)
         nodes.at(ecu).can.beginFrame();
 
-    recoveryBitLimit = 0;
     for (const auto& pending : contenders) {
         auto& node = nodes.at(pending.ecu).can;
         try {
@@ -180,7 +155,6 @@ void CanBusModule::beginAttempt() {
             throw cRuntimeError("frame serialization failed: %s", error.what());
         }
 
-        recoveryBitLimit = std::max(recoveryBitLimit, node.transmitLength() + 64);
         const auto& ctl = node.controller();
         writeTrace("tx_attempt", "wire_start", -1, "", ctl.tec(), ctl.rec(), &pending);
     }

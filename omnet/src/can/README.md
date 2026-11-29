@@ -11,7 +11,7 @@ rules can be checked in a normal compiler environment.
   sample override and error recovery. `drivesDominant` selects its frame, ACK,
   flag or idle drive; `reservesBus` reports local participation. `sample` returns
   observations for every activity through one interface. After all participants
-  sample, the caller commits arbitration/errors, `commitTransmit` and
+  sample, the caller commits arbitration/errors, `commitReceive`, `commitTransmit` and
   `commitRecovery`. Queue ownership, frame UIDs and absolute scheduling stay in
   the adapter.
 - `BitRun.h`: shared consecutive-bit bookkeeping for serialization, batch and
@@ -29,7 +29,7 @@ rules can be checked in a normal compiler environment.
 - `CanCodec::decodeBusBits(samples, false)` validates a prefix ending at the
   CRC delimiter, so a controller can decide whether it may assert ACK. The
   default validates through intermission; pass `(samples, true, false)` to
-  validate and deliver after EOF, then let the bus finish intermission.
+  validate all seven EOF bits offline without requiring intermission.
   `AckCheck::Skip` as the fourth argument checks format without rechecking ACK;
   only callers that already handled the transmitter's local ACK should use it.
 - `CanController.h`: counter/state operations, transmit bit comparison, and
@@ -43,8 +43,9 @@ rules can be checked in a normal compiler environment.
 - `CanBus.h`: order-independent wired-AND resolution for all drivers at one
   sample point. A dominant value from any driver resolves dominant.
 - `CanErrorRecovery.h`: one controller's active/passive flag, delimiter and
-  intermission observations. It reports completion and counter context; it
-  never updates another controller or chooses a global outcome.
+  intermission observations, with error restarts, extended dominant runs,
+  overload and SOF recognition. It reports transitions and counter context;
+  it never updates another controller or chooses a global outcome.
 - `PassiveWireDecoder.h`: classifies already observed wire samples, including
   stuffing and field positions, without a transmit or intervention interface.
 
@@ -72,9 +73,10 @@ passive ACK and arbitration stuff exceptions supplied as event context. REC
 increments for receiver errors and supports the specified +8 flag conditions.
 Successful transmission decrements TEC; successful reception decrements REC
 below 128 and returns it to 119 above that threshold. Error passive begins at
-128 and bus-off at TEC 256. The wrapper must apply the eight-bit suspend
-interval, stop bus-off nodes from transmitting, ACKing, and signaling errors,
-and classify which receivers detect each error event.
+128 and bus-off at TEC 256. The adapter applies the eight-bit suspend interval and queue blocking.
+Nodes stop bus-off participation and interpret their own errors. Additional
+errors during signaling use role-specific counter updates; recovery can itself
+reach bus-off. Initial overload detection does not increase counters.
 
 ## Node activity and review order
 
@@ -95,6 +97,8 @@ A node recovering through a healthy frame stays detached until the next SOF.
 SOF admission remains future work. A single coordinator loop collects drives,
 resolves, samples and commits for normal traffic, recovery and idle. Each node
 advances its own transmit cursor once per frame sample. Sampling another node or
-its recovery does not advance that cursor. Transmit completion is a local event;
-the selected contract retains the same seventh-EOF acceptance position for
-transmitters and receivers.
+its recovery does not advance that cursor. Receivers accept at EOF bit 6,
+ignore the final EOF value, then interpret intermission. Transmitters complete
+at EOF bit 7 only if their own observations remain valid. An accepted receive
+is preserved across a later transmit failure and retry. The batch codec remains
+an independent offline checker, with strict full-frame validation semantics.
