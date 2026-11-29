@@ -76,9 +76,9 @@ ReceiveSampleResult CanReceiver::finishRaw(std::size_t wireIndex,
         received = static_cast<std::uint16_t>(
             (received << 1) | logicalBits_[index]);
     }
-    if (received != expected) {
-        return fail(DecodeStatus::CRCError, wireIndex, timeNs);
-    }
+    // A CRC mismatch suppresses ACK. Its error flag starts after the ACK
+    // delimiter, so keep sampling until that delimiter has been observed.
+    crcError_ = received != expected;
 
     phase_ = Phase::CRC_Delimiter;
     return result(ReceiveEvent::None, DecodeStatus::NeedMore, wireIndex, timeNs);
@@ -149,9 +149,8 @@ ReceiveSampleResult CanReceiver::sample(bool busDominant, std::int64_t timeNs) {
             if (logicalBits_.size() == 14 && logicalOne) { // Standard IDE is zero.
                 return fail(DecodeStatus::FormError, wireIndex, timeNs);
             }
-            if (logicalBits_.size() == 15 && logicalOne) { // Reserved r0 is zero.
-                return fail(DecodeStatus::FormError, wireIndex, timeNs);
-            }
+            // Receivers accept either r0 polarity. The sampled value still
+            // participates in stuffing and CRC; transmitters normally send 0.
 
             if (logicalBits_.size() == HeaderLength) {
                 const unsigned dlc = readDlc(logicalBits_);
@@ -173,9 +172,10 @@ ReceiveSampleResult CanReceiver::sample(bool busDominant, std::int64_t timeNs) {
             if (!logicalOne) {
                 return fail(DecodeStatus::FormError, wireIndex, timeNs);
             }
-            ackEligible_ = true;
+            ackEligible_ = !crcError_;
             phase_ = Phase::ACK;
-            return result(ReceiveEvent::AckEligible, DecodeStatus::Valid,
+            return result(ackEligible_ ? ReceiveEvent::AckEligible : ReceiveEvent::None,
+                          ackEligible_ ? DecodeStatus::Valid : DecodeStatus::NeedMore,
                           wireIndex, timeNs);
 
         case Phase::ACK:
@@ -187,6 +187,9 @@ ReceiveSampleResult CanReceiver::sample(bool busDominant, std::int64_t timeNs) {
         case Phase::ACK_Delimiter:
             if (!logicalOne) {
                 return fail(DecodeStatus::FormError, wireIndex, timeNs);
+            }
+            if (crcError_) {
+                return fail(DecodeStatus::CRCError, wireIndex, timeNs);
             }
             phase_ = Phase::EOF_Field;
             eofBitsRemaining_ = 7;
@@ -226,6 +229,7 @@ void CanReceiver::reset() {
     expectsStuff_ = false;
     eofBitsRemaining_ = 0;
     ackEligible_ = false;
+    crcError_ = false;
     failed_ = false;
     complete_ = false;
 }

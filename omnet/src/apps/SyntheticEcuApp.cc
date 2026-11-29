@@ -3,6 +3,7 @@
 
 #include <sstream>
 #include <stdexcept>
+#include <climits>
 
 using namespace omnetpp;
 
@@ -92,6 +93,9 @@ void SyntheticEcuApp::parseFrameSpecs(const char *raw)
 void SyntheticEcuApp::initialize()
 {
     ecuName = par("ecuName").stdstringValue();
+    const auto priority = par("releasePriority").intValue();
+    if (priority < SHRT_MIN || priority >= SHRT_MAX - 1)
+        throw cRuntimeError("releasePriority must precede bus admission priority");
 
     const auto maxReleases = par("maxReleases").intValue();
     if (maxReleases == 0 || maxReleases < -1)

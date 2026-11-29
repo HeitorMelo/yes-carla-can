@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import math
 from pathlib import Path
 
@@ -14,17 +16,9 @@ import zmq
 
 
 DEFAULT_DELTA = 0.02
-ECU_BY_MESSAGE = {
-    "THROTTLE": "Powertrain_ECU",
-    "BRAKE": "Chassis_ECU",
-    "STEER": "Chassis_ECU",
-    "REVERSE": "Chassis_ECU",
-    "HAND_BRAKE": "Chassis_ECU",
-    "MANUAL_TRANSMISSION": "Chassis_ECU",
-    "GEAR": "Chassis_ECU",
-    "DOORS": "Chassis_ECU",
-    "GENERAL_LIGHTS": "Chassis_ECU",
-}
+ROOT = Path(__file__).resolve().parent
+DEFAULT_MANIFEST = ROOT / "integration/omnet/ecu_manifest.json"
+BRIDGE_PRODUCERS = {"Powertrain_ECU", "Chassis_ECU", "ADAS_ECU", "Body_ECU"}
 CONTROL_IDS = {
     "THROTTLE": 1536,
     "BRAKE": 1537,
@@ -34,6 +28,33 @@ CONTROL_IDS = {
     "MANUAL_TRANSMISSION": 1542,
     "GEAR": 1543,
 }
+
+
+def message_producers(db, dbc_path: Path, manifest_path: Path) -> dict[int, str]:
+    """Validate the bridge's DBC against the exported simulation manifest."""
+    manifest = json.loads(manifest_path.read_text())
+    digest = hashlib.sha256(dbc_path.read_bytes()).hexdigest()
+    if digest != manifest.get("dbc_sha256"):
+        raise ValueError("DBC does not match the OMNeT++ manifest; export a matching manifest")
+
+    entries = manifest["messages"]
+    by_id = {entry["id"]: entry for entry in entries}
+    if len(by_id) != len(entries) or len(by_id) != len(db.messages):
+        raise ValueError("DBC and OMNeT++ manifest have different message sets")
+
+    producers = {}
+    for message in db.messages:
+        entry = by_id.get(message.frame_id)
+        if len(message.senders) != 1 or message.senders[0] not in BRIDGE_PRODUCERS:
+            raise ValueError(f"{message.name}: expected one supported ECU producer")
+        producer = message.senders[0]
+        if (entry is None or entry["name"] != message.name
+                or entry["producer"] != producer or entry["dlc"] != message.length
+                or entry["cycle_ns"] != (message.cycle_time or 0) * 1_000_000
+                or producer not in manifest["nodes"]):
+            raise ValueError(f"{message.name}: DBC and OMNeT++ manifest disagree")
+        producers[message.frame_id] = producer
+    return producers
 
 
 class CarlaCanLockstepBridge:
@@ -49,6 +70,7 @@ class CarlaCanLockstepBridge:
         timeout: float = 30.0,
         rendering: bool = False,
         controls_window: bool = False,
+        manifest_path: Path = DEFAULT_MANIFEST,
     ) -> None:
         if fixed_delta <= 0:
             raise ValueError("fixed_delta must be positive")
@@ -64,6 +86,7 @@ class CarlaCanLockstepBridge:
         }
         self.commands = self.controls.copy()
         self.db = cantools.database.load_file(str(dbc_path))
+        self.message_producers = message_producers(self.db, dbc_path, manifest_path)
         self.client = carla.Client(host, port)
         self.client.set_timeout(timeout)
         self.timeout = timeout
@@ -295,7 +318,8 @@ class CarlaCanLockstepBridge:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--dbc", type=Path, default=Path(__file__).parent / "data/carla.dbc")
+    parser.add_argument("--dbc", type=Path, default=ROOT / "data/carla_multi_ecu.dbc")
+    parser.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=2000)
     parser.add_argument("--fixed-delta", type=float, default=DEFAULT_DELTA)

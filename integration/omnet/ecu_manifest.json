@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "dbc_file": "data/carla_multi_ecu.dbc",
-  "dbc_sha256": "d166bec19d21566fce5c40d0eb0293421a2a99452367655c607a660ceeeb8016",
+  "dbc_sha256": "d81cf3962e4c6aa8fdcd7fcee4dea41ff0596608ebf047dd60f8cc664b1e6c22",
   "time_unit": "ns",
   "bitrate": 500000,
   "frame_format": "classical_can_standard_11bit",

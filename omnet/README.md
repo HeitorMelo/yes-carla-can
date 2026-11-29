@@ -50,7 +50,13 @@ field positions, stuffing, and decoded identifiers. `freshness.jsonl` records
 the gateway's fresh/stale brake-command observations. It is a diagnostic sink,
 not a vehicle-control fallback.
 
-Error-flag overlap and passive-only flag continuation remain unsupported; the latter stops the simulator with an explicit error. The earlier Phase 1 branch contains validation fixtures and scripts, which are not included here.
+Stages 1–2 are complete for the [selected whole-bit contract](docs/whole-bit-can-contract.md).
+Nodes independently handle ordinary active/passive signaling and recovery,
+including a passive receiver's local error and a passive transmitter's failure
+with active receiver responses. Broader error combinations remain explicitly
+unsupported. The [completion record](docs/stages-1-2-node-bus-plan.md) contains
+the scope and results. Reproduce the standalone checks with
+`python3 tools/check_can_stages12.py`; they do not require ZeroMQ headers.
 
 ## CARLA integration with the Phase 1 CAN engine
 
@@ -62,6 +68,11 @@ installation is outside this checkout. Build with `./scripts/build_omnet.sh`.
 
 Start CARLA separately, then run `./scripts/run_phase1_cosim.sh` and, from
 another terminal, `python phase1_bridge.py --rendering --controls-window`.
+The coordinator uses `data/carla_multi_ecu.dbc` and checks its message
+producers and hash against `integration/omnet/ecu_manifest.json` at startup.
+For a custom DBC, pass matching files with `--dbc` and `--manifest`; producers
+must also be among those accepted by the OMNeT++ bridge. The ECU roles are
+project simulation roles, not a description of CARLA vehicle hardware.
 Use `--max-ticks 100` for a bounded smoke run. Focus the controls window and
 use WASD/arrows and space. The coordinator selects or creates a vehicle and,
 with `--rendering`, follows it with the spectator camera. Close the controls
@@ -88,8 +99,9 @@ reference vectors, manifest check and configuration check were reported as passi
 smoke checks; they do not establish end-to-end determinism, timing accuracy,
 attack behavior, keyboard response under load, or full protocol conformance.
 
-- The bit-event engine retains the Phase 1 limitations documented above,
-  including unsupported overlapping error flags and passive-only continuation.
+- The bit-event engine supports the Stage 1–2 profile above. Broader confinement
+  and error combinations, separate EOF completion and continuous observation
+  remain later-stage work.
 - Periodic DBC releases are rounded to coordinator step boundaries. Returned
   frames have window timestamps, not their precise simulated delivery times.
   The single gateway receives valid deliveries; this setup does not model

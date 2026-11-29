@@ -15,8 +15,11 @@ rules can be checked in a normal compiler environment.
   CRC delimiter, so a controller can decide whether it may assert ACK. The
   default validates through intermission; pass `(samples, true, false)` to
   validate and deliver after EOF, then let the bus finish intermission.
+  `AckCheck::Skip` as the fourth argument checks format without rechecking ACK;
+  only callers that already handled the transmitter's local ACK should use it.
 - `CanController.h`: counter/state operations, transmit bit comparison, and
-  arbitration-loss classification. Arbitration loss has no counter penalty;
+  arbitration-loss and local ACK-error classification. ACK is decided from the
+  transmitter's observed sample. Arbitration loss has no counter penalty;
   mismatch after arbitration is a bit error. The adapter reports detected
   errors and successful frames through the explicit counter methods. Error
   context arguments expose the documented ACK and flag exceptions. An
@@ -24,21 +27,29 @@ rules can be checked in a normal compiler environment.
   successful frame.
 - `CanBus.h`: order-independent wired-AND resolution for all drivers at one
   sample point. A dominant value from any driver resolves dominant.
+- `CanErrorRecovery.h`: one controller's active/passive flag, delimiter and
+  intermission observations. It reports completion and counter context; it
+  never updates another controller or chooses a global outcome.
 - `PassiveWireDecoder.h`: classifies already observed wire samples, including
   stuffing and field positions, without a transmit or intervention interface.
 
-The earlier branch contains framework-free checks; those fixtures are not included in this branch.
+Run `python3 tools/check_can_stages12.py` from the repository root for the
+current core rule checks and focused multi-node scenarios. The earlier branch's
+larger historical suite is separate from this checker.
 
 ## Deliberate limits
 
 The codec rejects extended identifiers, remote frames, and DLC above eight.
-It emits SOF through intermission for standard data frames. The shared bus
+It emits SOF through intermission for standard data frames, with dominant r0.
+Both receive decoders and passive header readers accept either r0 value; its
+actual value remains subject to stuffing and CRC rules. The shared bus
 resolver models an ideal single sample point without propagation or oscillator
 effects. The OMNeT++ adapter provides ideal simultaneous drive/resolve/sample
-ordering, ACK receivers, and retries. Passive-only error flag continuation and
-overlapping flag timing are not implemented; the former terminates the run
-explicitly. The controller class provides counter and state rules; it does not
-schedule those protocol actions.
+ordering, ACK receivers, retries, ordinary flag superposition, receiver-local
+passive recovery and a passive-transmitter failure with active receiver
+responses. The selected subset and explicit unsupported sequences are in
+`omnet/docs/whole-bit-can-contract.md`. The controller class supplies counter
+rules; each node's recovery object supplies protocol progress.
 This subset is not a claim of complete ISO 11898 conformance.
 
 The implemented confinement profile uses TEC +8 on transmit errors, with the

@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+"""Build and check the standalone Stage 1-2 subset; leave results outside source.
+
+The temporary build uses the production CAN/apps files and the Stage12Fixture.
+CosimBridge (ZeroMQ) and the unconnected legacy driver are excluded. No
+production source is patched or instrumented. Requires OMNeT++ 6.0.2 and make.
+"""
+
+import argparse
+from collections import Counter
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+NODES = ["Powertrain_ECU", "Chassis_ECU", "ADAS_ECU", "Body_ECU", "ActuatorGateway"]
+
+
+def require(condition, message):
+    if not condition:
+        raise AssertionError(message)
+
+
+def events(rows, name, ecu=None):
+    return [r for r in rows if r["event"] == name and (ecu is None or r["ecu"] == ecu)]
+
+
+def outcomes(rows):
+    """Ignore ordering of independent rows, run metadata, and queue bookkeeping."""
+    names = {"rx_accept", "tx_success", "receiver_error", "bit_error", "ack_error",
+             "node_recovered", "node_flag_started", "retry_scheduled", "bus_off",
+             "tx_blocked_bus_off", "receiver_error_context", "ack_counter_context"}
+    ignored = {"run", "run_number", "seed", "queue_depth"}
+    return Counter(json.dumps({k: v for k, v in row.items() if k not in ignored}, sort_keys=True)
+                   for row in rows if row["event"] in names)
+
+
+class Checks:
+    def __init__(self, binary, env, output):
+        self.binary, self.env, self.output = binary, env, output
+        self.results = []
+
+    def run(self, name, overrides=None, expected_error=None, original=False):
+        folder = self.output / name
+        folder.mkdir(parents=True, exist_ok=True)
+        settings = {"network": "canlab.CanLabNetwork" if original else "stage12.Stage12Network",
+                    "sim-time-limit": "3s" if original else "3ms"}
+        settings.update(overrides or {})
+        command = [str(self.binary), "-u", "Cmdenv", "-n",
+                   f"{ROOT / 'omnet/ned'}:{ROOT / 'tests/omnet'}", "-f",
+                   str(ROOT / "omnet/simulations/omnetpp.ini"), "-c", "Baseline"]
+        for key, value in settings.items():
+            if isinstance(value, str) and key.endswith(("frameSpecs", "ecuNames", "initialCounters")):
+                value = json.dumps(value)
+            command.append(f"--{key}={value}")
+        completed = subprocess.run(command, cwd=folder, env=self.env, text=True,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+        (folder / "run.log").write_text(completed.stdout)
+        if expected_error:
+            require(completed.returncode != 0 and expected_error in completed.stdout,
+                    f"{name}: expected {expected_error!r}; see {folder / 'run.log'}")
+        else:
+            require(completed.returncode == 0, f"{name}: simulation failed; see {folder / 'run.log'}")
+        trace = folder / "events.jsonl"
+        rows = [json.loads(line) for line in trace.read_text().splitlines()] if trace.exists() else []
+        self.results.append({"case": name, "events": len(rows), "expected_error": expected_error})
+        print(f"PASS {name}", flush=True)
+        return rows
+
+    def verify(self):
+        healthy = self.run("healthy")
+        require(len(events(healthy, "tx_success")) == 3, "healthy: three successful frames")
+        require(len(events(healthy, "rx_accept")) == 12, "all four nontransmitting nodes receive")
+        require(len(events(healthy, "actuator_update")) == 3, "only gateway application output needed")
+        require(not events(healthy, "receiver_error"), "healthy: no errors")
+        off = self.run("observer-off", {"**.observer.enabled": "false"})
+        require(outcomes(off) == outcomes(healthy), "observer changed protocol outcomes")
+        reversed_nodes = self.run("reversed-nodes", {"**.bus.ecuNames": ",".join(reversed(NODES))})
+        require(outcomes(reversed_nodes) == outcomes(healthy), "node order changed protocol outcomes")
+
+        local_ack = self.run("local-missing-ack", {"**.fixture.enabled": "true",
+                             "**.fixture.ecu": '\"Powertrain_ECU\"',
+                             "**.fixture.faultAt": "88001ns", "**.fixture.dominant": "false"})
+        ack_errors = events(local_ack, "ack_error", "Powertrain_ECU")
+        require(len(ack_errors) == 1 and ack_errors[0]["time_ns"] == 88002 and
+                (ack_errors[0]["tec_before"], ack_errors[0]["tec_after"]) == (0, 8),
+                "locally missing ACK must increment transmitter TEC exactly once")
+        wire = [json.loads(line) for line in
+                (self.output / "local-missing-ack/wire-observations.jsonl").read_text().splitlines()]
+        require(any(r["time_ns"] == 88002 and r["dominant"] for r in wire),
+                "shared wire must retain dominant ACK despite the local observation fault")
+        retried = events(local_ack, "tx_attempt", "Powertrain_ECU")
+        require(retried[0]["frame_uid"] == retried[1]["frame_uid"] and
+                retried[1]["attempt"] == 2 and len(events(local_ack, "tx_success")) == 3,
+                "local missing ACK must retry the original frame successfully")
+
+        other_busoff = ";".join(f"{node},256,0" for node in NODES[1:])
+        local_ack_present = self.run("local-ack-present", {"**.fixture.enabled": "true",
+                             "**.fixture.ecu": '\"Powertrain_ECU\"',
+                             "**.fixture.faultAt": "88001ns", "**.fixture.dominant": "true",
+                             "**.sender.maxReleases": "1", "**.bus.initialCounters": other_busoff})
+        successes = events(local_ack_present, "tx_success")
+        require(len(successes) == 1 and not events(local_ack_present, "ack_error") and
+                successes[0]["wire_samples"][44] == "0" and not events(local_ack_present, "rx_accept"),
+                "locally observed ACK controls TX outcome without changing wire or bus-off receivers")
+
+        local = self.run("passive-receiver", {"**.fixture.enabled": "true",
+                        "**.bus.initialCounters": "Chassis_ECU,0,128"})
+        errors = events(local, "receiver_error", "Chassis_ECU")
+        require(len(errors) == 1 and errors[0]["rec_before"] == 128 and errors[0]["rec_after"] == 129,
+                "local receiver: REC 128 -> 129 exactly once")
+        require(errors[0]["time_ns"] == 34002, "local error at stuff-bit sample 17")
+        accepted = events(local, "rx_accept", "Chassis_ECU")
+        require(len(accepted) == 2 and accepted[0]["rec_before"] >= 128 and
+                accepted[0]["rec_after"] == 119, "local receiver must reject first and accept later")
+        require(len(events(local, "tx_success")) == 3 and len(events(local, "actuator_update")) == 3,
+                "local receiver fault affected healthy delivery")
+        require([r["wire_samples"] for r in events(local, "tx_success")] ==
+                [r["wire_samples"] for r in events(healthy, "tx_success")],
+                "local sample fault must not change the shared wire")
+        recovery = events(local, "node_recovered", "Chassis_ECU")
+        require(len(recovery) == 1 and recovery[0]["time_ns"] < accepted[0]["time_ns"],
+                "local receiver re-entry before next accepted frame")
+        local_off = self.run("passive-receiver-observer-off", {"**.fixture.enabled": "true",
+                        "**.bus.initialCounters": "Chassis_ECU,0,128", "**.observer.enabled": "false"})
+        require(outcomes(local_off) == outcomes(local), "observer changed passive receiver outcome")
+
+        tx = self.run("passive-transmitter", {"**.fixture.enabled": "true",
+                      "**.fixture.ecu": '"Powertrain_ECU"',
+                      "**.bus.initialCounters": "Powertrain_ECU,128,0"})
+        errors = events(tx, "bit_error", "Powertrain_ECU")
+        require(len(errors) == 1 and (errors[0]["tec_before"], errors[0]["tec_after"]) == (128, 136),
+                "passive transmitter: TEC 128 -> 136")
+        require(len(events(tx, "receiver_error")) == 4, "receivers must independently detect abandoned frame")
+        require(all(r["time_ns"] == 44002 for r in events(tx, "receiver_error")),
+                "receivers detect six consecutive recessive bits at sample 22")
+        require(len(events(tx, "tx_success")) == 3, "passive transmitter must retry successfully")
+        attempts = events(tx, "tx_attempt", "Powertrain_ECU")
+        require(attempts[0]["frame_uid"] == attempts[1]["frame_uid"] and
+                (attempts[0]["attempt"], attempts[1]["attempt"]) == (1, 2), "retry identity")
+        recovered = events(tx, "node_recovered", "Powertrain_ECU")[0]
+        require(recovered["time_ns"] == 78002, "mixed flag, delimiter and intermission timing")
+        require(attempts[1]["time_ns"] >= recovered["time_ns"] + 17999,
+                "retry must follow recovery, bit boundary, and eight suspend bits")
+        reverse_tx = self.run("passive-transmitter-reversed", {"**.fixture.enabled": "true",
+                      "**.fixture.ecu": '"Powertrain_ECU"',
+                      "**.bus.initialCounters": "Powertrain_ECU,128,0",
+                      "**.bus.ecuNames": ",".join(reversed(NODES))})
+        require(outcomes(reverse_tx) == outcomes(tx), "node order changed mixed flag outcomes")
+        during_suspend = self.run("receive-during-suspension", {"**.fixture.enabled": "true",
+                      "**.fixture.ecu": '\"Powertrain_ECU\"',
+                      "**.bus.initialCounters": "Powertrain_ECU,128,0",
+                      "**.other.frameSpecs": f"0x124,0,{recovered['time_ns'] + 3999},1,aa"})
+        other_success = events(during_suspend, "tx_success", "Chassis_ECU")[0]
+        require(any(r["can_id"] == 0x124 and r["time_ns"] == other_success["time_ns"]
+                    for r in events(during_suspend, "rx_accept", "Powertrain_ECU")),
+                "suspended transmitter must receive traffic released during its wait")
+
+        active = self.run("active-receiver", {"**.fixture.enabled": "true"})
+        rx_error = events(active, "receiver_error", "Chassis_ECU")[0]
+        tx_error = events(active, "bit_error", "Powertrain_ECU")[0]
+        require(tx_error["time_ns"] > rx_error["time_ns"], "transmitter must observe later flag bits")
+        context = events(active, "receiver_error_context", "Chassis_ECU")
+        require(len(context) == 1 and context[0]["rec_after"] - context[0]["rec_before"] == 8,
+                "receiver first dominant after its own flag adds REC 8 once")
+        require(len(events(active, "tx_success")) == 3, "active flag retry")
+
+        off_nodes = ";".join(f"{node},256,0" for node in NODES[1:])
+        noack = self.run("isolated-passive-ack", {"**.bus.initialCounters":
+                         "Powertrain_ECU,128,0;" + off_nodes})
+        ack = events(noack, "ack_error")
+        require(len(ack) > 5 and all(r["tec_before"] == r["tec_after"] == 128 for r in ack),
+                "isolated passive missing ACK must not escalate TEC")
+        require(not events(noack, "rx_accept") and not events(noack, "tx_success"),
+                "bus-off receivers must neither ACK nor receive")
+        require(not [r for r in events(noack, "node_flag_started") if r["ecu"] != NODES[0]],
+                "bus-off receivers must not signal")
+        self.run("passive-ack-acceptance-unsupported", {"**.bus.initialCounters": "Powertrain_ECU,128,0",
+                 "**.bus.ackEnabled": "false"}, "unsupported passive missing ACK with accepting receivers")
+
+        busoff = self.run("bus-off-transmitter", {"**.fixture.enabled": "true",
+                         "**.fixture.ecu": '"Powertrain_ECU"',
+                         "**.bus.initialCounters": "Powertrain_ECU,248,0",
+                         "**.sender.frameSpecs": "0x123,1000000,0,1,55;0x124,0,0,1,aa"})
+        require(len(events(busoff, "bus_off")) == 1, "seeded transmitter enters bus-off")
+        require(not events(busoff, "retry_scheduled") and not events(busoff, "tx_success"),
+                "bus-off transmitter cannot retry")
+        require(len(events(busoff, "tx_blocked_bus_off")) >= 2, "new bus-off requests blocked")
+        require(any(r["reason"] == "pending_frame_removed" for r in events(busoff, "tx_blocked_bus_off")),
+                "queued bus-off request must be removed")
+        require(not events(busoff, "node_flag_started", "Powertrain_ECU"), "bus-off node cannot drive flag")
+
+        arb_settings = {"**.other.frameSpecs": "0x100,0,0,1,aa"}
+        arb = self.run("arbitration", arb_settings)
+        require(events(arb, "arbitration_lost", "Powertrain_ECU"), "arbitration loss recorded")
+        require([r["can_id"] for r in events(arb, "actuator_update")][:2] == [0x100, 0x123],
+                "arbitration winner and retained loser")
+        swapped = self.run("arbitration-release-order", {**arb_settings,
+                           "**.sender.releasePriority": "1", "**.other.releasePriority": "-1"})
+        require(outcomes(arb) == outcomes(swapped), "release order changed protocol outcomes")
+        first_boundary = events(healthy, "frame_wire")[0]["time_ns"]
+        boundary = self.run("release-at-boundary", {"**.other.frameSpecs":
+                            f"0x124,0,{first_boundary},1,aa"})
+        require(any(r["ecu"] == "Chassis_ECU" and r["time_ns"] == first_boundary
+                    for r in events(boundary, "tx_attempt")), "release at free boundary delayed or skipped")
+        pressure = self.run("queue-pressure", {"**.bus.maxQueueDepth": "2",
+                            "**.sender.frameSpecs": "0x123,0,0,1,55;0x124,0,0,1,aa;0x125,0,0,1,ff"})
+        rejected = events(pressure, "tx_queue_reject")
+        require(len(rejected) == 1 and len(events(pressure, "tx_success")) == 2, "bounded queue admission")
+        require(rejected[0]["frame_uid"] not in {r["frame_uid"] for r in events(pressure, "rx_accept")},
+                "rejected frame delivered")
+        self.run("same-id-unsupported", {"**.other.frameSpecs": "0x123,0,0,1,aa"},
+                 "unsupported simultaneous same-ID")
+        self.run("bad-initial-state", {"**.bus.initialCounters": "Powertrain_ECU,-1,0"},
+                 "initialCounters requires")
+        self.run("bus-off-sample-rejected", {"**.fixture.enabled": "true",
+                 "**.bus.initialCounters": "Chassis_ECU,256,0"}, "sample_override requires")
+        original = self.run("original-baseline", original=True)
+        require(len(events(original, "tx_success")) == 245 and
+                len(events(original, "rx_accept")) == 980, "original healthy frame counts changed")
+        original_pressure = self.run("original-queue-pressure", {"**.bus.maxQueueDepth": "2"}, original=True)
+        require(len(events(original_pressure, "tx_success")) == 181 and
+                len(events(original_pressure, "tx_queue_reject")) == 70, "original pressure counts changed")
+        (self.output / "summary.json").write_text(json.dumps(self.results, indent=2) + "\n")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--omnet-root", type=Path, default=Path(os.environ.get(
+        "OMNETPP_ROOT", ROOT / ".tools/omnetpp-6.0.2")))
+    parser.add_argument("--output", type=Path, default=ROOT / "results/can-stages12")
+    args = parser.parse_args()
+    omnet = args.omnet_root.resolve()
+    env = dict(os.environ, PATH=f"{omnet / 'bin'}:{os.environ['PATH']}",
+               LD_LIBRARY_PATH=f"{omnet / 'lib'}:{os.environ.get('LD_LIBRARY_PATH', '')}")
+    with tempfile.TemporaryDirectory(prefix="can-stages12-build-") as folder:
+        source = Path(folder) / "src"
+        shutil.copytree(ROOT / "omnet/src", source, ignore=shutil.ignore_patterns(
+            "out", "Makefile", "canlab", "CosimBridge.cc", "BitDriverAttack.cc"))
+        shutil.copy2(ROOT / "tests/omnet/stage12/Stage12Fixture.cc", source / "apps")
+        for command in ([str(omnet / "bin/opp_makemake"), "-f", "--deep", "-u", "Cmdenv", "-o", "canlab"],
+                        ["make", "-j4", "MODE=release"]):
+            subprocess.run(command, cwd=source, env=env, check=True)
+        Checks(source / "canlab", env, args.output.resolve()).verify()
+    print(f"Stage 1-2 checks passed; results: {args.output}")
+
+
+if __name__ == "__main__":
+    main()

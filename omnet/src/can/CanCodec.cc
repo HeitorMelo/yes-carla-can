@@ -159,7 +159,7 @@ WireFrame CanCodec::serialize(const CanFrame& frame) {
 }
 
 DecodeResult CanCodec::decodeBusBits(const std::vector<bool>& busDominant,
-                                     bool requireAck, bool requireIntermission) {
+                                     bool requireAck, bool requireIntermission, AckCheck ackCheck) {
     DecodeResult result;
     std::vector<bool> logicalBits;
     std::size_t wireIndex = 0;
@@ -218,7 +218,9 @@ DecodeResult CanCodec::decodeBusBits(const std::vector<bool>& busDominant,
         setError(result, DecodeStatus::FormError, 0);
         return result;
     }
-    if (logicalBits[12] || logicalBits[13] || logicalBits[14]) {
+    // RTR and IDE must match the supported standard-data format. Reserved r0
+    // is accepted at either polarity and remains part of the CRC input.
+    if (logicalBits[12] || logicalBits[13]) {
         setError(result, DecodeStatus::FormError, 12);
         return result;
     }
@@ -275,7 +277,7 @@ DecodeResult CanCodec::decodeBusBits(const std::vector<bool>& busDominant,
         return result;
     }
     ++wireIndex;
-    if (!busDominant[wireIndex]) {
+    if (ackCheck == AckCheck::RequireDominant && !busDominant[wireIndex]) {
         setError(result, DecodeStatus::AckError, wireIndex);
         return result;
     }

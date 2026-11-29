@@ -36,8 +36,8 @@ public:
         if (logicalCount_ >= 1 && logicalCount_ <= 11) {
             id_ = static_cast<std::uint16_t>((id_ << 1) | bit);
         }
-        if (logicalCount_ >= 12 && logicalCount_ <= 14 && bit) {
-            invalid_ = true; // unsupported RTR, IDE, r0
+        if (logicalCount_ >= 12 && logicalCount_ <= 13 && bit) {
+            invalid_ = true; // unsupported RTR and IDE; either r0 value is accepted
         }
         if (logicalCount_ >= 15 && logicalCount_ <= 18) {
             dlc_ = (dlc_ << 1) | static_cast<unsigned>(bit);

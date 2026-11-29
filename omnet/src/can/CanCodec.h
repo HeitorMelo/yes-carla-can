@@ -29,6 +29,7 @@ struct WireFrame {
 enum class DecodeStatus { NeedMore, Valid, StuffError, CRCError, FormError, AckError, Truncated, ExtraBits };
 
 enum class ReceiveEvent { None, AckEligible, ErrorDetected, FrameComplete };
+enum class AckCheck { RequireDominant, Skip };
 
 struct DecodeResult {
     DecodeStatus status = DecodeStatus::Truncated;
@@ -53,7 +54,7 @@ class CanReceiver {
 public:
     ReceiveSampleResult sample(bool busDominant, std::int64_t timeNs);
     void reset();
-    bool ackEligible() const { return ackEligible_; }
+    bool ackEligible() const { return ackEligible_ && !failed_; }
     bool failed() const { return failed_; }
     bool complete() const { return complete_; }
 
@@ -75,6 +76,7 @@ private:
     bool expectsStuff_ = false;
     unsigned eofBitsRemaining_ = 0;
     bool ackEligible_ = false;
+    bool crcError_ = false;
     bool failed_ = false;
     bool complete_ = false;
 };
@@ -87,8 +89,11 @@ public:
     // supply through EOF (and intermission by default). With false supply only
     // through CRC delimiter to decide ACK eligibility before the ACK slot.
     // Set requireIntermission=false to validate/deliver at EOF.
+    // AckCheck::Skip checks frame format without asserting a shared ACK;
+    // callers must already have checked each transmitter's observed ACK.
     static DecodeResult decodeBusBits(const std::vector<bool>& busDominant, bool requireAck = true,
-                                      bool requireIntermission = true);
+                                      bool requireIntermission = true,
+                                      AckCheck ackCheck = AckCheck::RequireDominant);
 };
 
 } // namespace canlab

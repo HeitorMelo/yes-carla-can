@@ -1,7 +1,12 @@
 # Phase 1 progress: CAN simulation and passive timing analysis
 
-The passive Phase 1 implementation and its validation suite are complete for
-the supported subset described below. The active network uses synthetic ECUs,
+This page records the source Phase 1 branch's historical results. Stages 1–2
+are now complete for their selected profile; the current implementation and
+reproducible evidence are in the [completion record](stages-1-2-node-bus-plan.md).
+Historical limitations below describe the earlier source branch.
+
+The source branch's passive Phase 1 implementation and validation suite were
+complete for the subset described below. The network uses synthetic ECUs,
 an ideal CAN bus, a read-only timing observer, and a gateway freshness monitor.
 Existing legacy driver source remains outside the active topology and the
 revised experiment scope.

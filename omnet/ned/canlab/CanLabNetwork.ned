@@ -55,6 +55,7 @@ simple CanBusModule
     parameters:
         string ecuNames = default("Powertrain_ECU,Chassis_ECU,ADAS_ECU,Body_ECU,ActuatorGateway");
         string receiverNames = default("Powertrain_ECU,Chassis_ECU,ADAS_ECU,Body_ECU,ActuatorGateway");
+        string initialCounters = default(""); // optional ECU,TEC,REC entries separated by semicolons
         int experimentSeed = default(1);
         double bitDuration @unit(s) = default(2us);
         bool ackEnabled = default(true);
@@ -64,6 +65,7 @@ simple CanBusModule
     gates:
         input txIn[];
         input attackIn;
+        input sampleFaultIn; // optional one-bit local observation override, not a wire driver
         output rxOut[];
         output bitTap;
 }

@@ -10,11 +10,14 @@ ControllerState CanController::state() const {
     return ControllerState::ErrorActive;
 }
 
-TxObservation CanController::observeTransmitBit(const Bit& transmitted, bool busDominant) const {
-    if (transmitted.dominant || !busDominant) return TxObservation::Match;
-    if (transmitted.field == Field::Arbitration) return TxObservation::ArbitrationLost;
-    // ACK slot is recessive by the transmitter; dominant here is a successful ACK.
-    if (transmitted.field == Field::ACK) return TxObservation::Match;
+TxObservation CanController::observeTransmitBit(const Bit& transmitted, bool observedDominant) const {
+    // ACK is decided by this transmitter's sample, including the absence of
+    // a dominant bit. Matching its own recessive ACK drive is an ACK error.
+    if (transmitted.field == Field::ACK)
+        return observedDominant ? TxObservation::Match : TxObservation::AckError;
+    if (transmitted.dominant == observedDominant) return TxObservation::Match;
+    if (!transmitted.dominant && transmitted.field == Field::Arbitration)
+        return TxObservation::ArbitrationLost;
     return TxObservation::BitError;
 }
 

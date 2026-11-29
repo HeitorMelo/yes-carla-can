@@ -3,7 +3,7 @@
 import json
 import carla
 import zmq
-from bridge_manager import CarlaCanLockstepBridge, ECU_BY_MESSAGE, parse_args
+from bridge_manager import CarlaCanLockstepBridge, parse_args
 
 class Phase1Bridge(CarlaCanLockstepBridge):
     def setup_sockets(self):
@@ -19,7 +19,7 @@ class Phase1Bridge(CarlaCanLockstepBridge):
         for message, cycle, next_due in self._schedule:
             if now + 1e-9 >= next_due:
                 payload = message.encode(self._signal_values(message)).hex()
-                ecu = ECU_BY_MESSAGE.get(message.name, "ADAS_ECU")
+                ecu = self.message_producers[message.frame_id]
                 lines.append(f"{ecu} {message.frame_id} {payload}")
                 while next_due <= now + 1e-9:
                     next_due += cycle
@@ -68,7 +68,7 @@ class Phase1Bridge(CarlaCanLockstepBridge):
 
 if __name__ == "__main__":
     args = parse_args()
-    bridge = Phase1Bridge(dbc_path=args.dbc, fixed_delta=args.fixed_delta, throttle=args.throttle, brake=args.brake, steer=args.steer, host=args.host, port=args.port, timeout=args.timeout, rendering=args.rendering, controls_window=args.controls_window)
+    bridge = Phase1Bridge(dbc_path=args.dbc, manifest_path=args.manifest, fixed_delta=args.fixed_delta, throttle=args.throttle, brake=args.brake, steer=args.steer, host=args.host, port=args.port, timeout=args.timeout, rendering=args.rendering, controls_window=args.controls_window)
     try:
         bridge.run(args.max_ticks)
     except KeyboardInterrupt:

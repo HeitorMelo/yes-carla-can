@@ -93,7 +93,8 @@ private:
         if (index >= 1 && index <= 11) {
             id_ = static_cast<std::uint16_t>((id_ << 1) | value);
         }
-        if (index >= 12 && index <= 14 && value) invalid_ = true;
+        // RTR and IDE remain unsupported; receivers accept either reserved r0 value.
+        if (index >= 12 && index <= 13 && value) invalid_ = true;
         if (index >= 15 && index <= 18) {
             dlc_ = (dlc_ << 1) | static_cast<unsigned>(value);
             if (index == 18) {
