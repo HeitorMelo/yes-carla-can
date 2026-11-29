@@ -13,6 +13,11 @@ enum class NodeActivity { Idle, Receiving, Transmitting, Recovering, Detached };
 struct NodeObservation {
     ReceiveSampleResult received;
     TxObservation transmitted = TxObservation::Match;
+    RecoveryObservation recovery;
+    bool recovering = false;
+    bool transmitComplete = false;
+    std::size_t transmitBitIndex = 0;
+    Field transmitField = Field::SOF;
 };
 
 struct NodeRecoveryObservation {
@@ -25,8 +30,9 @@ struct NodeRecoveryObservation {
 };
 
 // One digital CAN controller, without OMNeT++, queues, application metadata or
-// simulation-time scheduling. Drives change only when the caller commits an
-// outcome; sampling advances only this node's transmit cursor and RX decoder.
+// simulation-time scheduling. Collect every drive before sampling any node.
+// Sampling advances local protocol progress; counter and activity updates are
+// committed after every participant has sampled.
 class CanNode {
 public:
     CanNode() = default;
@@ -39,6 +45,9 @@ public:
     bool transmitting() const { return activity_ == NodeActivity::Transmitting; }
     bool recovering() const { return activity_ == NodeActivity::Recovering; }
     bool hasError() const { return recovering() || activity_ == NodeActivity::Detached; }
+    bool drivesDominant(bool ackEnabled = true) const;
+    bool reservesBus() const;
+    bool transmitSucceeded() const { return transmitSucceeded_; }
     bool drivesErrorFlag() const { return recovering() && recovery_.drivesDominant(); }
 
     bool canAcknowledge() const;
@@ -58,11 +67,13 @@ public:
     std::size_t transmitCursor() const { return transmitCursor_; }
     std::size_t transmitLength() const { return transmitWire_.bits.size(); }
 
-    NodeObservation sampleFrame(bool dominant, std::int64_t timeNs);
+    // Sample once, then commit outcomes after every participant has sampled.
+    NodeObservation sample(bool dominant, std::int64_t timeNs);
     void overrideNextSample(bool dominant);
 
+    void commitTransmit(const NodeObservation& sample);
     bool beginError(ErrorKind kind, bool transmitter);
-    NodeRecoveryObservation sampleRecovery(bool dominant);
+    NodeRecoveryObservation commitRecovery(const NodeObservation& sample);
 
 private:
     CanController controller_;
@@ -73,6 +84,8 @@ private:
     std::size_t transmitCursor_ = 0;
 
     NodeActivity activity_ = NodeActivity::Idle;
+    bool transmitSucceeded_ = false;
+    bool recoveryReservesBus_ = false;
     bool failedAsTransmitter_ = false;
     bool deferredAck_ = false;
 

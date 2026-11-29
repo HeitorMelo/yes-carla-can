@@ -12,16 +12,21 @@ CanController& CanBusModule::controller(const std::string& ecu) {
     return nodes.at(ecu).can.controller();
 }
 
-bool CanBusModule::acknowledgementPresent() const {
+bool CanBusModule::busReserved() const {
     return std::any_of(nodeNames.begin(), nodeNames.end(),
-                       [&](const std::string& ecu) { return nodes.at(ecu).can.canAcknowledge(); });
+                       [&](const std::string& ecu) { return nodes.at(ecu).can.reservesBus(); });
 }
 
 CanBusModule::NodeSamples CanBusModule::sampleNodes(bool dominant) {
     NodeSamples samples;
 
-    for (const auto& ecu : nodeNames)
-        samples.emplace(ecu, nodes.at(ecu).can.sampleFrame(dominant, simTime().inUnit(SIMTIME_NS)));
+    for (const auto& ecu : nodeNames) {
+        try {
+            samples.emplace(ecu, nodes.at(ecu).can.sample(dominant, simTime().inUnit(SIMTIME_NS)));
+        } catch (const std::runtime_error& error) {
+            throw cRuntimeError("ECU %s: %s", ecu.c_str(), error.what());
+        }
+    }
 
     return samples;
 }
@@ -71,18 +76,10 @@ bool CanBusModule::hasRecovery() const {
                        [&](const std::string& ecu) { return nodes.at(ecu).can.recovering(); });
 }
 
-void CanBusModule::sampleRecoveries(bool dominant) {
+void CanBusModule::commitRecoveries(const NodeSamples& samples) {
     for (const auto& ecu : nodeNames) {
         auto& node = nodes.at(ecu);
-        if (!node.can.recovering())
-            continue;
-
-        NodeRecoveryObservation observed;
-        try {
-            observed = node.can.sampleRecovery(dominant);
-        } catch (const std::runtime_error& error) {
-            throw cRuntimeError("ECU %s: %s", ecu.c_str(), error.what());
-        }
+        const auto observed = node.can.commitRecovery(samples.at(ecu));
 
         if (observed.ackCounterChanged)
             writeTrace("ack_counter_context", "dominant_during_passive_flag", -1, "ErrorFlag",
@@ -105,15 +102,18 @@ void CanBusModule::sampleRecoveries(bool dominant) {
     }
 }
 
-void CanBusModule::deliverFrame() {
-    validateResolvedFrame(false);
-    deliveredFrame = true;
-
+void CanBusModule::commitTransmissions(const NodeSamples& samples) {
     for (const auto& contender : contenders) {
-        auto& ctl = controller(contender.ecu);
+        const auto& sample = samples.at(contender.ecu);
+        if (!sample.transmitComplete)
+            continue;
+
+        validateResolvedFrame(false);
+        auto& node = nodes.at(contender.ecu).can;
+        auto& ctl = node.controller();
         const auto beforeTec = ctl.tec();
         const auto beforeRec = ctl.rec();
-        ctl.successfulTransmit();
+        node.commitTransmit(sample);
 
         if (ctl.state() == ControllerState::ErrorPassive)
             nodes.at(contender.ecu).eligibleAt = bitStartTime + bitDuration * 12;
@@ -121,8 +121,6 @@ void CanBusModule::deliverFrame() {
         writeTrace("tx_success", "valid_frame_complete", -1, "EOF", beforeTec, beforeRec,
                    &contender);
     }
-
-    active = contenders.front();
 }
 
 void CanBusModule::sendDelivery(int gateIndex, const CanFrame& receivedFrame) {

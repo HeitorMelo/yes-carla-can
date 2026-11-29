@@ -9,7 +9,7 @@ The adapter adds only frame identity for tracing and an absolute eligibility
 time for suspension. No protocol object depends on OMNeT++ or CARLA.
 
 `CanBus::resolve` combines the current drives into one dominant/recessive sample.
-`CanNode::sampleFrame` interprets that sample and advances only that node's
+`CanNode::sample` interprets that sample and advances only that node's
 transmit cursor or receiver. The coordinator collects outcomes before committing
 arbitration, delivery and error starts. Losing arbitration switches a node to
 reception without resetting the header it already sampled.
@@ -19,9 +19,9 @@ The coordinator is organized by responsibility:
 - `CanBusModule.h`: adapter metadata, queues and scheduling interface.
 - `../can/CanNode.h` / `.cc`: reusable node activity, transmit progress and recovery.
 - `CanBusConfig.cc`: parameter validation and node setup.
-- `CanBusModule.cc`: event dispatch and normal drive/resolve/sample/commit flow.
+- `CanBusModule.cc`: event dispatch and shared drive/resolve/sample/commit flow.
 - `CanBusQueue.cc`: frame admission, queues, and transmission attempt selection.
-- `CanBusNodes.cc`: node reception, ACK eligibility, success and delivery.
+- `CanBusNodes.cc`: node observations, recovery commits, success and delivery.
 - `CanBusErrors.cc`: error signaling, independent recovery and retry.
 - `CanMessages.h`: shared conversion between CAN frames and OMNeT++ messages.
 - `CanBusTrace.cc`: trace records and passive-observer messages.
@@ -29,8 +29,8 @@ The coordinator is organized by responsibility:
 Review the code in this order:
 
 1. `CanNode.h`: ownership, activity states and public operations.
-2. `CanNode.cc`: `beginFrame`, `startTransmit`, `sampleFrame`, `beginError`,
-   `sampleRecovery`. Idle/receiving/transmitting/recovering/detached activity is
+2. `CanNode.cc`: `beginFrame`, `startTransmit`, `drivesDominant`, `sample`,
+   `beginError`, `commitRecovery`. Idle/receiving/transmitting/recovering/detached activity is
    separate from error-active/error-passive/bus-off confinement.
 3. `CanBusQueue.cc::beginAttempt`: select FIFO heads and start their node streams.
 4. `CanBusModule.cc::resolveBit`: collect drives, resolve, sample nodes and commit.
@@ -38,10 +38,17 @@ Review the code in this order:
 6. `CanBusErrors.cc`: begin local errors, observe recovery and schedule retries.
 7. `CosimBridge.cc`: parse STEP requests, submit frames and harvest deliveries.
 
-The normal/error/idle event paths remain separate. The coordinator still uses
-one contender's field to label the shared phase and recognizes the common EOF
-boundary. A unified loop, divergent streams and distinct receiver/transmitter
-completion belong to review step 3; moving the cursor does not implement them.
+Normal traffic, error signaling and idle recovery use the same `resolveBit`
+cycle. It collects each node's `drivesDominant`, resolves once, samples every node
+once, then commits recovery, errors, arbitration and completion. `beginBit` checks
+local `reservesBus` results before finishing an attempt or admitting queued work.
+Idle sampling stops when no recovery or queued work remains.
+
+Each transmitter reports its own completion; each receiver reports acceptance.
+The current profile still uses the seventh EOF bit for both. One contender's
+field labels traces and bounded error checks only. Attempt failure suppresses
+success under the existing profile; same-ID conflicts and broader divergent
+completion sequences remain explicitly unsupported.
 
 ## Network applications
 

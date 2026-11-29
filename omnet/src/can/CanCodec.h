@@ -75,6 +75,7 @@ class CanReceiver {
 public:
     ReceiveSampleResult sample(bool busDominant, std::int64_t timeNs);
     void reset();
+    bool atAckSlot() const { return phase_ == Phase::ACK; }
     bool ackEligible() const { return ackEligible_ && !failed(); }
     bool failed() const { return phase_ == Phase::Failed; }
     bool complete() const { return phase_ == Phase::Complete; }

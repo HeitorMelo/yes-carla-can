@@ -5,8 +5,8 @@
 Review date: 2026-11-28. This review follows the bus and controller responsibilities
 rather than a catalogue of experiment categories. It covers the CAN core,
 OMNeT++ coordinator, experiment inputs, observation, verification and CARLA
-boundary. Review steps 1–2 are now implemented below. The remaining architecture changes
-are proposals and do not expand the selected Stage 1–2 protocol profile.
+boundary. Review steps 1–2 and the shared-loop portion of step 3 are implemented below.
+The remaining architecture changes are proposals and do not expand the selected Stage 1–2 protocol profile.
 
 The present model is an ideal digital medium plus a bounded controller profile.
 `CanBus::resolve` combines dominant/recessive drives. It does not model voltage,
@@ -53,14 +53,14 @@ audit run is in ignored `results/can-general-review`.
 The original audit probes used unmodified production source and excluded the
 ZeroMQ bridge. The authorized step 1 follow-up now corrects these two findings
 and passes 23 standalone scenarios plus core reference checks. Review step 2
-below also introduces reusable node ownership. Steps 3–6 remain proposals.
+below also introduces reusable node ownership. The remaining parts of step 3 and steps 4–6 remain proposals.
 
 ## Architectural limitations
 
 | Priority | Current implementation | General limitation | Change to make |
 |---|---|---|---|
-| Step 3 | Each `CanNode` now owns its transmit wire/cursor and protocol activity. `resolveBit` still takes shared phase labels and completion from one contender; `active`, `failed` and `deliveredFrame` remain coordinator bookkeeping. | Divergent node interpretations cannot yet proceed through a common loop. | Retain node ownership and move shared-phase/completion decisions into local protocol transitions. Keep serialization as a transmitter helper. |
-| First | Normal reception, shared error processing and idle recovery use separate event paths. `sampleErrorBit` assumes one original transmitter and requires every eligible node to have detected an error before finishing. | Global execution modes constrain which combinations of local states can coexist. | Use one drive/resolve/sample/commit loop in all bus conditions. Each node chooses its drive and handles its own observed sample. |
+| Step 3, partial | Nodes own their streams, drive decisions, bus reservations and completion observations. One loop samples all activities. `active` labels traces; `failed` retains bounded attempt validation. | Distinct receiver/transmitter EOF outcomes and broader simultaneous error cases remain unsupported. | Extend local protocol transitions within an explicit updated contract. |
+| Complete | Normal reception, recovery and idle share `resolveBit`. Each node chooses its drive and samples once. `reservesBus` controls attempt completion without requiring all nodes to detect an error. | Selected recovery sequences remain bounded by the current contract. | Shared-loop replacement complete; extend protocol rules separately. |
 | First | `validateSameIdContenders` rejects differing same-ID frames before their bits reach the bus. | A protocol interaction is rejected using application metadata. Different bitstream lengths still cannot safely share the coordinator's common phase and completion paths. | Let independently advancing transmitters interact through their actual drives. Controllers determine arbitration loss, bit mismatch and resulting signaling. |
 | First | `beginAttempt` resets eligible receivers; normal bit scheduling ends at the serialized frame length. | Frame starts, idle eligibility and resynchronization depend partly on coordinator knowledge. | Nodes recognize SOF and bus availability from their protocol states and samples; the coordinator only schedules time and external releases. |
 | Next | `CanErrorRecovery` stops on delimiter/intermission violations and extended overlap. `beginNodeError` refuses another error while recovery is latched. | Further protocol error events terminate the simulation rather than being represented as transitions. | Add the selected standard recovery, overload and confinement transitions with explicit observed counter context. Retain failure for truly unmodeled capabilities and invalid configuration. |
@@ -128,9 +128,10 @@ compressed when that preserves every node's state and timestamps.
    Retain existing codec, queue policy and recovery primitives. The coordinator
    no longer owns a transmit `WireFrame` or cursor. Standalone traces match the
    previous implementation; node-ownership checks cover independent progress.
-3. Replace the normal/error/idle split with one coordinator loop. Make ACK,
-   error drive, bus availability and completion decisions local. Support
-   independent concurrent transmit streams and distinct EOF outcomes.
+3. **Shared loop complete; protocol extensions pending:** normal/error/idle
+   sampling uses one coordinator cycle. Nodes choose ACK and error drives,
+   report bus reservations and emit local completion observations. Broader
+   concurrent streams and distinct EOF outcomes remain future work.
 4. Extend protocol transitions for repeated errors, delimiter/intermission
    conditions and selected confinement rules. Counter changes must arise from
    observations and role, rather than a global failure label.
@@ -230,3 +231,30 @@ properties of the simulated system:
 
 The two confirmed discrepancies above demonstrate why these properties and
 reference vectors are needed alongside the focused Stage 1–2 scenarios.
+
+## Shared simulation loop (step 3, requested structural change)
+
+Only admission (`StartBus`), boundary scheduling (`BeginBit`) and sampling
+(`ResolveBit`) remain as self-events. `resolveBit` collects each node's drive,
+resolves the bus once, samples all nodes once, and commits the observations.
+There is no separate normal, error or idle sampling loop. Recovery counter and
+activity updates are deferred until all samples are collected.
+
+`CanNode::drivesDominant` handles transmission, local ACK eligibility, error
+flags and idle. `reservesBus` keeps active transmissions and required recovery
+sequences on the bus. A passive receiver's recovery does not reserve the bus
+against unaffected traffic. Each transmitter emits its own completion event;
+its serialized intermission still reserves the bus before further admission.
+Attempt metadata and trace labels stay in the adapter.
+
+The frozen protocol profile is preserved: seventh-EOF acceptance for both roles,
+explicit rejection of differing simultaneous same-ID data and unsupported error
+sequences, and coordinator admission of a new SOF. This change completes the
+shared-loop replacement, not the remaining protocol extensions or Stages 3–6.
+
+Verification: the existing 23 standalone scenarios pass, and their event and
+observer traces match the saved pre-change traces (independent row order and
+run metadata ignored). Core checks additionally cover local ACK drive, deferred
+transmit/recovery commits, local bus reservations and completion. The native
+build and strict C++17 warnings check pass. The localhost ZeroMQ check passes
+STEP boundaries, arbitration/payload ordering, one-time delivery harvest and STOP.

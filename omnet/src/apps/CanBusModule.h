@@ -42,14 +42,7 @@ private:
         omnetpp::simtime_t eligibleAt = SIMTIME_ZERO;
     };
 
-    enum SelfKind {
-        StartBus = 1,
-        BeginBit = 2,
-        ResolveBit = 3,
-        ErrorBit = 4,
-        FinishError = 5,
-        IdleRecovery = 6
-    };
+    enum SelfKind { StartBus = 1, BeginBit = 2, ResolveBit = 3 };
 
     // Participation is independent of the applications connected to rxOut.
     std::unordered_map<std::string, Node> nodes;
@@ -68,8 +61,7 @@ private:
     bool attackNextBit = false;
     bool busy = false;
     bool failed = false;
-    bool deliveredFrame = false;
-    size_t errorWireIndex = 0;
+    size_t attemptBitIndex = 0;
     size_t recoveryBitLimit = 0;
     size_t maxQueueDepth = 0;
     omnetpp::simtime_t bitDuration;
@@ -78,21 +70,18 @@ private:
 
     // Node state and reception (CanBusNodes.cc).
     CanController& controller(const std::string& ecu);
-    bool acknowledgementPresent() const;
     NodeSamples sampleNodes(bool dominant);
     std::vector<ReceiverError> receiverErrors(const NodeSamples& samples) const;
     void commitReceivers(const NodeSamples& samples);
     bool hasRecovery() const;
-    void sampleRecoveries(bool dominant);
-    void deliverFrame();
+    void commitRecoveries(const NodeSamples& samples);
+    void commitTransmissions(const NodeSamples& samples);
+    bool busReserved() const;
     void sendDelivery(int gateIndex, const CanFrame& receivedFrame);
 
     // Error signaling, recovery and retry (CanBusErrors.cc).
-    bool handlePassiveReceiverErrors(const std::vector<ReceiverError>& errors);
-    void failAttempt(const char* reason, const std::vector<size_t>& errorTransmitters = {},
-                     const char* errorField = "ErrorFlag",
-                     const std::vector<ReceiverError>& receiverErrors = {});
-    void sampleErrorBit();
+    void commitErrors(const NodeSamples& samples, const std::vector<ReceiverError>& errors);
+    void commitArbitration(const NodeSamples& samples);
     void beginNodeError(const std::string& ecu, ErrorKind kind, bool transmitter,
                         const char* reason, int index, const char* field);
 
@@ -104,8 +93,9 @@ private:
 
     // Configuration (CanBusConfig.cc) and runtime dispatch (CanBusModule.cc).
     void beginBit();
+    void scheduleSample();
     void resolveBit();
-    void finishFrame();
+    void finishAttempt();
     void validateResolvedFrame(bool includeIntermission) const;
     void scheduleBusStart(omnetpp::simtime_t when);
     void handleSampleOverride(CanEvent* fault);

@@ -108,16 +108,16 @@ void checkNodeOwnership() {
         node->startTransmit(frame);
     }
 
-    first.sampleFrame(first.transmitBit().dominant, 0);
+    first.sample(first.transmitBit().dominant, 0);
     require(first.transmitCursor() == 1 && second.transmitCursor() == 0,
             "sampling one node does not advance another transmitter");
-    second.sampleFrame(second.transmitBit().dominant, 0);
+    second.sample(second.transmitBit().dominant, 0);
     second.loseArbitration();
     require(second.activity() == NodeActivity::Receiving && second.controller().tec() == 0,
             "arbitration loss switches to reception without counter penalty");
 
     first.overrideNextSample(!first.transmitBit().dominant);
-    require(first.sampleFrame(first.transmitBit().dominant, 2000).transmitted == TxObservation::BitError,
+    require(first.sample(first.transmitBit().dominant, 2000).transmitted == TxObservation::BitError,
             "transmitter interprets its own one-shot sample override");
     require(first.canOverrideSample(), "local override consumed by exactly one sample");
     first.beginError(ErrorKind::Bit, true);
@@ -125,13 +125,14 @@ void checkNodeOwnership() {
             second.transmitCursor() == 1 && second.controller().tec() == 0,
             "one node's error changes only its activity and counters");
     for (unsigned bit = 0; bit < 17; ++bit) {
-        const auto recovered = first.sampleRecovery(bit < 6);
+        const auto sampled = first.sample(bit < 6, bit * 2000);
+        const auto recovered = first.commitRecovery(sampled);
         require(recovered.complete == (bit == 16), "node owns its recovery progress");
     }
     require(first.activity() == NodeActivity::Detached && !first.canAcknowledge(),
             "recovered node waits for the next frame");
     const auto cursor = first.transmitCursor();
-    first.sampleFrame(true, 4000);
+    first.sample(true, 4000);
     require(first.transmitCursor() == cursor, "detached node does not resume its failed stream");
     first.beginFrame();
     require(first.activity() == NodeActivity::Receiving, "new frame admits a recovered node");
@@ -144,7 +145,7 @@ void checkNodeOwnership() {
     unsigned accepted = 0;
     for (std::size_t bit = 1; bit < wire.bits.size(); ++bit) {
         const bool dominant = wire.bits[bit].dominant || wire.bits[bit].field == Field::ACK;
-        const auto sample = second.sampleFrame(dominant, bit * 2000).received;
+        const auto sample = second.sample(dominant, bit * 2000).received;
         require(sample.event != ReceiveEvent::ErrorDetected, "arbitration loser preserves receive progress");
         accepted += sample.event == ReceiveEvent::FrameComplete;
     }
@@ -154,6 +155,60 @@ void checkNodeOwnership() {
     busOff.beginFrame();
     require(busOff.activity() == NodeActivity::Idle && !busOff.canAcknowledge() &&
             !busOff.canOverrideSample() && !busOff.drivesErrorFlag(), "bus-off node remains isolated");
+}
+
+void checkSharedNodeCycle() {
+    CanFrame frame{};
+    frame.id = 0x123;
+    frame.dlc = 1;
+    frame.data[0] = 0x55;
+    CanNode transmitter(1), receiver;
+    transmitter.beginFrame();
+    receiver.beginFrame();
+    transmitter.startTransmit(frame);
+    unsigned transmitCompletions = 0, receiveCompletions = 0;
+
+    while (transmitter.hasTransmitBit()) {
+        const bool ackSlot = transmitter.transmitBit().field == Field::ACK;
+        require(receiver.drivesDominant() == ackSlot, "receiver drives only its own ACK slot");
+        require(!receiver.drivesDominant(false), "disabled ACK leaves receiver recessive");
+        require(transmitter.reservesBus(), "transmitter holds bus through its intermission");
+
+        const bool dominant = transmitter.drivesDominant() || receiver.drivesDominant();
+        const auto time = static_cast<std::int64_t>(transmitter.transmitCursor() * 2000);
+        const auto sent = transmitter.sample(dominant, time);
+        const auto received = receiver.sample(dominant, time);
+        require(sent.transmitted == TxObservation::Match, "shared drives produce valid local TX samples");
+        if (sent.transmitComplete) {
+            require(!transmitter.transmitSucceeded() && transmitter.controller().tec() == 1,
+                    "sampling completion does not commit success or counters");
+            ++transmitCompletions;
+        }
+        receiveCompletions += received.received.event == ReceiveEvent::FrameComplete;
+        transmitter.commitTransmit(sent);
+    }
+    require(transmitCompletions == 1 && receiveCompletions == 1 &&
+            transmitter.transmitSucceeded() && transmitter.controller().tec() == 0,
+            "each node reports one local completion");
+    require(!transmitter.reservesBus() && !receiver.reservesBus(),
+            "completed participants release the bus");
+
+    CanNode passiveReceiver(0, 128), activeReceiver;
+    for (auto* node : {&passiveReceiver, &activeReceiver}) {
+        node->beginFrame();
+        node->beginError(ErrorKind::Stuff, false);
+    }
+    require(!passiveReceiver.drivesDominant() && !passiveReceiver.reservesBus(),
+            "passive receiver recovery permits unaffected traffic");
+    require(activeReceiver.drivesDominant() && activeReceiver.reservesBus(),
+            "active recovery drives and reserves the bus");
+    for (unsigned bit = 0; bit < 17; ++bit) {
+        const auto sample = activeReceiver.sample(bit < 6, bit * 2000);
+        require(activeReceiver.recovering() && activeReceiver.reservesBus(),
+                "recovery activity remains until outcomes are committed");
+        activeReceiver.commitRecovery(sample);
+    }
+    require(!activeReceiver.reservesBus(), "committed recovery releases the reservation");
 }
 
 void checkRecoveryRules() {
@@ -248,6 +303,7 @@ protected:
     void initialize() override {
         checkReservedBitAndAck();
         checkNodeOwnership();
+        checkSharedNodeCycle();
         checkRecoveryRules();
         if (par("enabled").boolValue()) {
             timer = new cMessage("localSampleFault");

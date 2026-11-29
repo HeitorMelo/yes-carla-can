@@ -98,8 +98,7 @@ void CanBusModule::beginAttempt() {
 
     if (queue.empty()) {
         if (hasRecovery()) {
-            event->setKind(IdleRecovery);
-            scheduleAt(simTime() + SimTime(1, SIMTIME_NS), event);
+            scheduleSample();
         }
         return;
     }
@@ -146,8 +145,7 @@ void CanBusModule::beginAttempt() {
     if (contenders.empty()) {
         if (!queue.empty()) {
             if (hasRecovery()) {
-                event->setKind(IdleRecovery);
-                scheduleAt(simTime() + SimTime(1, SIMTIME_NS), event);
+                scheduleSample();
             } else {
                 scheduleBusStart(earliestEligible > simTime() ? earliestEligible
                                                               : simTime() + SimTime(1, SIMTIME_NS));
@@ -165,7 +163,7 @@ void CanBusModule::beginAttempt() {
 
     busy = true;
     failed = false;
-    deliveredFrame = false;
+    attemptBitIndex = 0;
     attackDominant = false;
 
     // Only a new SOF admits recovered receivers. A node recovering during an
@@ -187,7 +185,7 @@ void CanBusModule::beginAttempt() {
         writeTrace("tx_attempt", "wire_start", -1, "", ctl.tec(), ctl.rec(), &pending);
     }
 
-    beginBit();
+    scheduleSample();
 }
 
 } // namespace canlab

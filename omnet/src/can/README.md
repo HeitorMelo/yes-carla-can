@@ -8,10 +8,12 @@ rules can be checked in a normal compiler environment.
 
 - `CanNode.h` / `.cc`: reusable per-ECU protocol object. It owns a serialized
   transmit stream and cursor, receive parser, confinement counters, one-shot
-  sample override and error recovery. `sampleFrame` returns local observations;
-  the caller commits arbitration/error outcomes after sampling all participants.
-  `beginError` and `sampleRecovery` apply only that node's counter and activity
-  changes. Queue ownership, frame UIDs and absolute scheduling stay in the adapter.
+  sample override and error recovery. `drivesDominant` selects its frame, ACK,
+  flag or idle drive; `reservesBus` reports local participation. `sample` returns
+  observations for every activity through one interface. After all participants
+  sample, the caller commits arbitration/errors, `commitTransmit` and
+  `commitRecovery`. Queue ownership, frame UIDs and absolute scheduling stay in
+  the adapter.
 - `BitRun.h`: shared consecutive-bit bookkeeping for serialization, batch and
   incremental reception, and passive observers. Each caller retains its own
   protocol phase and chooses when stuffing applies.
@@ -90,6 +92,9 @@ Receiving / Transmitting -> Idle after completed intermission
 Bus-off is a confinement state that blocks participation across activities.
 A node recovering through a healthy frame stays detached until the next SOF.
 `beginFrame` and `endFrame` are currently called by the coordinator; fully local
-bus admission and a unified sampling loop remain future work. Each node advances
-its own transmit cursor once per frame sample. Sampling another node or its
-recovery does not advance that cursor.
+SOF admission remains future work. A single coordinator loop collects drives,
+resolves, samples and commits for normal traffic, recovery and idle. Each node
+advances its own transmit cursor once per frame sample. Sampling another node or
+its recovery does not advance that cursor. Transmit completion is a local event;
+the selected contract retains the same seventh-EOF acceptance position for
+transmitters and receivers.

@@ -32,8 +32,11 @@ For each supported bit, the coordinator:
    New error drives take effect in the next bit, never the bit of detection.
 5. Advances to the next boundary.
 
-Sampling occurs 1 ns after bit start on both normal and error paths. This is an
-ordering offset, not propagation. At initial idle admission the coordinator
+One shared drive/resolve/sample/commit loop serves normal traffic, recovery
+and idle. Nodes select their own drives and report whether they reserve the
+bus; completion of an attempt does not require every node to detect an error.
+Sampling occurs 1 ns after bit start in this shared loop. This is an ordering
+offset, not propagation. At initial idle admission the coordinator
 collects releases for 1 ns. After a completed frame or recovery, admission runs
 on the free boundary with priority `SHRT_MAX-1`, after same-time application
 releases and deliveries. Application release priorities must be lower. The

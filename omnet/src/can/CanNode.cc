@@ -4,6 +4,32 @@
 
 namespace canlab {
 
+bool CanNode::drivesDominant(bool ackEnabled) const {
+    if (!controller_.mayAcknowledge())
+        return false;
+
+    if (recovering())
+        return recovery_.drivesDominant();
+
+    if (transmitting())
+        return hasTransmitBit() && transmitBit().dominant;
+
+    return ackEnabled && canAcknowledge() && receiver_.atAckSlot();
+}
+
+bool CanNode::reservesBus() const {
+    if (!controller_.mayAcknowledge())
+        return false;
+
+    if (transmitting())
+        return hasTransmitBit();
+
+    if (recovering())
+        return recoveryReservesBus_;
+
+    return activity_ == NodeActivity::Receiving && !receiver_.complete();
+}
+
 bool CanNode::canAcknowledge() const {
     return activity_ == NodeActivity::Receiving && controller_.mayAcknowledge() &&
            receiver_.ackEligible();
@@ -29,6 +55,7 @@ void CanNode::startTransmit(const CanFrame& frame) {
 
     transmitWire_ = CanCodec::serialize(frame);
     transmitCursor_ = 0;
+    transmitSucceeded_ = false;
     activity_ = NodeActivity::Transmitting;
 }
 
@@ -58,9 +85,18 @@ void CanNode::overrideNextSample(bool dominant) {
     sampleOverride_ = dominant;
 }
 
-NodeObservation CanNode::sampleFrame(bool dominant, std::int64_t timeNs) {
+NodeObservation CanNode::sample(bool dominant, std::int64_t timeNs) {
     NodeObservation result;
-    if (!controller_.mayAcknowledge() || hasError() || activity_ == NodeActivity::Idle)
+    if (!controller_.mayAcknowledge())
+        return result;
+
+    if (recovering()) {
+        result.recovering = true;
+        result.recovery = recovery_.sample(dominant);
+        return result;
+    }
+
+    if (hasError() || activity_ == NodeActivity::Idle)
         return result;
 
     const bool observed = hasSampleOverride_ ? sampleOverride_ : dominant;
@@ -68,7 +104,12 @@ NodeObservation CanNode::sampleFrame(bool dominant, std::int64_t timeNs) {
     const auto received = receiver_.sample(observed, timeNs);
 
     if (transmitting()) {
-        result.transmitted = controller_.observeTransmitBit(transmitBit(), observed);
+        const auto& bit = transmitBit();
+        result.transmitted = controller_.observeTransmitBit(bit, observed);
+        result.transmitBitIndex = transmitCursor_;
+        result.transmitField = bit.field;
+        result.transmitComplete = received.event == ReceiveEvent::FrameComplete &&
+                                  result.transmitted == TxObservation::Match;
         ++transmitCursor_;
     } else {
         result.received = received;
@@ -77,12 +118,20 @@ NodeObservation CanNode::sampleFrame(bool dominant, std::int64_t timeNs) {
     return result;
 }
 
+void CanNode::commitTransmit(const NodeObservation& sample) {
+    if (sample.transmitComplete) {
+        controller_.successfulTransmit();
+        transmitSucceeded_ = true;
+    }
+}
+
 bool CanNode::beginError(ErrorKind kind, bool transmitter) {
     if (hasError())
         throw std::logic_error("CAN node detected another error during its recovery");
 
     const bool activeFlag = controller_.emitsActiveErrorFlag();
     failedAsTransmitter_ = transmitter;
+    recoveryReservesBus_ = transmitter || activeFlag;
     deferredAck_ = transmitter && kind == ErrorKind::Ack &&
                    controller_.state() == ControllerState::ErrorPassive;
 
@@ -102,12 +151,12 @@ bool CanNode::beginError(ErrorKind kind, bool transmitter) {
     return activeFlag;
 }
 
-NodeRecoveryObservation CanNode::sampleRecovery(bool dominant) {
+NodeRecoveryObservation CanNode::commitRecovery(const NodeObservation& sample) {
     NodeRecoveryObservation result;
-    if (!recovering())
+    if (!sample.recovering)
         return result;
 
-    const auto observed = recovery_.sample(dominant);
+    const auto& observed = sample.recovery;
     result.tecBefore = controller_.tec();
     result.recBefore = controller_.rec();
 
