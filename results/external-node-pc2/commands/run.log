@@ -1,0 +1,26 @@
+OMNeT++ Discrete Event Simulation  (C) 1992-2022 Andras Varga, OpenSim Ltd.
+Version: 6.0.2, build: 231006-7d5ca33dba, edition: Academic Public License -- NOT FOR COMMERCIAL USE
+See the license for distribution terms and warranty disclaimer
+
+Setting up Cmdenv...
+
+Loading NED files from /home/robocin2d/Downloads/redes/yes-carla-can-external-test/omnet/ned:  3
+
+Preparing for running configuration General, run #0...
+Assigned runID=General-0-20261129-23:49:06-393209
+Setting up network "canlab.CosimNetwork"...
+Initializing...
+
+Running simulation...
+** Event #0   t=0   Elapsed: 1.2e-05s (0m 00s)  0% completed  (0% total)
+     Speed:     ev/sec=0   simsec/sec=0   ev/simsec=0
+     Messages:  created: 2   present: 2   in FES: 2
+** Event #389   t=0.004   Elapsed: 0.190628s (0m 00s)  0% completed  (0% total)
+     Speed:     ev/sec=2040.71   simsec/sec=0.0157381   ev/simsec=129667
+     Messages:  created: 154   present: 2   in FES: 1
+
+<!> Simulation stopped with endSimulation() -- in module (canlab::CosimBridge) CosimNetwork.bridge (id=2), at t=0.004s, event #389
+
+Calling finish() at end of Run #0...
+
+End.

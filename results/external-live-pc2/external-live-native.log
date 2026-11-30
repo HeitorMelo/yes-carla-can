@@ -1,0 +1,29 @@
+OMNeT++ Discrete Event Simulation  (C) 1992-2022 Andras Varga, OpenSim Ltd.
+Version: 6.0.2, build: 231006-7d5ca33dba, edition: Academic Public License -- NOT FOR COMMERCIAL USE
+See the license for distribution terms and warranty disclaimer
+
+Setting up Cmdenv...
+
+Loading NED files from omnet/ned:  3
+
+Preparing for running configuration General, run #0...
+Assigned runID=General-0-20261129-23:49:59-393492
+Setting up network "canlab.CosimNetwork"...
+Initializing...
+
+Running simulation...
+** Event #0   t=0   Elapsed: 1.3e-05s (0m 00s)  0% completed  (0% total)
+     Speed:     ev/sec=0   simsec/sec=0   ev/simsec=0
+     Messages:  created: 2   present: 2   in FES: 2
+** Event #256   t=0.000140002   Elapsed: 8.30779s (0m 08s)  0% completed  (0% total)
+     Speed:     ev/sec=30.9348   simsec/sec=1.68519e-05   ev/simsec=1.83569e+06
+     Messages:  created: 116   present: 3   in FES: 3
+** Event #87948   t=4   Elapsed: 8.50094s (0m 08s)  0% completed  (0% total)
+     Speed:     ev/sec=454005   simsec/sec=20.7086   ev/simsec=21923.5
+     Messages:  created: 32256   present: 2   in FES: 2
+
+<!> Simulation stopped with endSimulation() -- in module (canlab::CosimBridge) CosimNetwork.bridge (id=2), at t=4s, event #87948
+
+Calling finish() at end of Run #0...
+
+End.

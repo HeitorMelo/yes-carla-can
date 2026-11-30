@@ -1,0 +1,3 @@
+{"event":"wire_sample","time_ns":1,"interval_ns":0,"frame":0,"wire_index":0,"dominant":false,"bit_start_ns":0,"duration_ns":2000,"bus_state":"Idle","field":"Idle","logical_index":-1,"stuffed":false,"valid":true,"can_id":-1}
+{"event":"wire_sample","time_ns":2001,"interval_ns":2000,"frame":0,"wire_index":1,"dominant":false,"bit_start_ns":2000,"duration_ns":2000,"bus_state":"Idle","field":"Idle","logical_index":-1,"stuffed":false,"valid":true,"can_id":-1}
+{"event":"idle_span","time_ns":4000,"end_ns":100000,"dominant":false,"sampled":false}
