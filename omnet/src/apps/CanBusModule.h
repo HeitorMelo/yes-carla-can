@@ -65,6 +65,7 @@ private:
     omnetpp::simtime_t idleSince = SIMTIME_ZERO;
     bool clockPaused = true;
     bool hasPendingControllerResets = false;
+    bool monitorWireSamples = false;
     DigitalInput digital;
     void acceptDigital(CanEvent* input);
     void pauseClock();
@@ -113,6 +114,7 @@ private:
     void finishAttempt();
     void scheduleBusStart(omnetpp::simtime_t when);
     void handleSampleOverride(CanEvent* fault);
+    void handleExternalInput(CanEvent* input);
 
     // Per-controller configuration and explicit reset admission (CanBusPolicies.cc).
     void configurePolicies();

@@ -74,9 +74,10 @@ bits until their recovery completes or eligible traffic starts.
   bit. Its restrictions do not apply to `digitalIn[]`. Arbitrary sub-bit pulses
   remain outside the profile.
 
-These are native inputs. The current live topology connects only frame requests
-and accepted gateway deliveries; STEP2 does not transport digital drives, local
-overrides or controller-state queries.
+STEP2 retains the default frame/delivery path. The optional
+[controlled-node extension](external-node-interface.md) connects the same native
+admissions through STEP3 and exports bounded diagnostic observations. Local
+overrides remain instrumentation; this does not add electrical capabilities.
 
 ## Node transitions
 

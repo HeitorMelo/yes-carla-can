@@ -309,6 +309,7 @@ def main():
             name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
             for name in (
                 "phase1_bridge.py",
+                "attack_controller.py",
                 "bridge_manager.py",
                 "can_cosim.py",
                 "can_vehicle_signals.py",

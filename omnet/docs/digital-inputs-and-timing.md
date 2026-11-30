@@ -94,7 +94,9 @@ records use the separate `digital_source` field.
 ## Precise transport
 
 The old `STEP` protocol remains available for compatibility. The vehicle
-coordinator uses `STEP2` exclusively:
+coordinator uses `STEP2` by default. The opt-in
+[controlled-node interface](external-node-interface.md) adds STEP3 without
+changing this default transport contract:
 
 ```text
 STEP2 target_ns
@@ -256,8 +258,8 @@ Limits of this evidence:
   establish sustained or high-utilization performance, nor hardware independence.
 - RTF excludes initial vehicle/server setup and final world teardown; it includes
   loop validation/logging and STOP. Rendering also updates the spectator.
-- The complete runs do not exercise native digital-drive/observation inputs,
-  which are not connected in the current live topology.
+- The supplied complete runs predate the optional STEP3 controlled-node
+  extension and do not exercise its digital-drive/observation interface.
 
 ### Historical development verification
 

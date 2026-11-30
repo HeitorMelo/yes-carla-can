@@ -1,5 +1,6 @@
 #include "CanBusModule.h"
 #include "CanEvent_m.h"
+#include "CanMessages.h"
 
 #include "../can/CanPayload.h"
 #include <sstream>
@@ -32,6 +33,9 @@ void CanBusModule::sendWireObservation(const char* type, bool dominant, simtime_
     observation->setDurationNs(duration.inUnit(SIMTIME_NS));
     observation->setBitField(hasRecovery() ? "Recovery" : busReserved() ? "Frame" : "Idle");
 
+    if (monitorWireSamples)
+        for (int port = 0; port < gateSize("monitorOut"); ++port)
+            send(observation->dup(), "monitorOut", port);
     send(observation, "bitTap");
 }
 
@@ -56,7 +60,7 @@ void CanBusModule::observeSample(bool dominant, const NodeSamples& samples) {
 
 void CanBusModule::writeTrace(const char* name, const char* reason, int index, const char* field,
                               unsigned tecBefore, unsigned recBefore, const PendingFrame* frame) {
-    if (!trace)
+    if (!trace && gateSize("monitorOut") == 0)
         return;
 
     const PendingFrame& record = frame ? *frame : active;
@@ -64,6 +68,26 @@ void CanBusModule::writeTrace(const char* name, const char* reason, int index, c
     const CanController empty;
     const auto& ctl = found == nodes.end() ? empty : found->second.can.controller();
     const auto now = static_cast<int64_t>(simTime().inUnit(SIMTIME_NS));
+
+    // Diagnostic events are independent of file tracing. Bit history is sent
+    // by sendWireObservation only when explicitly enabled.
+    const std::string kind = name;
+    if (kind != "arbitration_bit" && kind != "error_recovery_bit" && kind != "frame_wire") {
+        for (int port = 0; port < gateSize("monitorOut"); ++port) {
+            auto* observed = frameEvent(name, name, record.frame);
+            observed->setTimeNs(now);
+            observed->setEcu(record.ecu.c_str());
+            observed->setFrameUid(record.uid.c_str());
+            observed->setAttempt(record.attempt);
+            observed->setTec(ctl.tec());
+            observed->setRec(ctl.rec());
+            observed->setControllerState(stateName(ctl.state()).c_str());
+            observed->setReason(reason);
+            send(observed, "monitorOut", port);
+        }
+    }
+    if (!trace)
+        return;
 
     // Simulation run and timestamp.
     trace << "{\"time_ns\":" << now << ",\"run\":\""

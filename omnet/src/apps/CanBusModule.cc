@@ -1,5 +1,6 @@
 #include "CanBusModule.h"
 #include "../can/CanFormat.h"
+#include "../can/InputRejected.h"
 #include "CanEvent_m.h"
 
 #include <climits>
@@ -124,25 +125,31 @@ void CanBusModule::scheduleBusStart(simtime_t when) {
 
 void CanBusModule::handleMessage(cMessage* message) {
     if (!message->isSelfMessage()) {
-        if (message->arrivedOn("digitalIn")) {
-            acceptDigital(check_and_cast<CanEvent*>(message));
-        } else if (message->arrivedOn("txIn")) {
-            acceptRequest(check_and_cast<CanEvent*>(message));
-        } else if (message->arrivedOn("attackIn")) {
-            auto* drive = check_and_cast<CanEvent*>(message);
-            const bool validDrive = busy && !failed &&
-                                    std::string(drive->getEventType()) == "attack_drive" &&
-                                    drive->getDominant();
-            if (validDrive)
-                attackNextBit = true;
-            else
-                writeTrace("attack_drive_rejected", "bus_not_sampling_frame",
-                           static_cast<int>(sampledBusBits.size()));
-            delete drive;
-        } else if (message->arrivedOn("sampleFaultIn")) {
-            handleSampleOverride(check_and_cast<CanEvent*>(message));
-        } else if (message->arrivedOn("controllerIn")) {
-            handleControllerRequest(check_and_cast<CanEvent*>(message));
+        try {
+            if (message->arrivedOn("externalIn")) {
+                handleExternalInput(check_and_cast<CanEvent*>(message));
+            } else if (message->arrivedOn("digitalIn")) {
+                acceptDigital(check_and_cast<CanEvent*>(message));
+            } else if (message->arrivedOn("txIn")) {
+                acceptRequest(check_and_cast<CanEvent*>(message));
+            } else if (message->arrivedOn("attackIn")) {
+                auto* drive = check_and_cast<CanEvent*>(message);
+                const bool validDrive = busy && !failed &&
+                                        std::string(drive->getEventType()) == "attack_drive" &&
+                                        drive->getDominant();
+                if (validDrive)
+                    attackNextBit = true;
+                else
+                    writeTrace("attack_drive_rejected", "bus_not_sampling_frame",
+                               static_cast<int>(sampledBusBits.size()));
+                delete drive;
+            } else if (message->arrivedOn("sampleFaultIn")) {
+                handleSampleOverride(check_and_cast<CanEvent*>(message));
+            } else if (message->arrivedOn("controllerIn")) {
+                handleControllerRequest(check_and_cast<CanEvent*>(message));
+            }
+        } catch (const InputRejected& error) {
+            throw cRuntimeError("%s", error.what());
         }
         return;
     }

@@ -64,6 +64,7 @@ simple CanBusModule
         int maxDigitalSources = default(64);
         int maxDigitalBits = default(65536);
         bool traceNodeSamples = default(false);
+        bool monitorWireSamples = default(false);
         string traceFile = default("");
         @class(canlab::CanBusModule);
     gates:
@@ -72,6 +73,9 @@ simple CanBusModule
         input attackIn;
         input sampleFaultIn; // optional one-bit local observation override, not a wire driver
         input controllerIn; // explicit controller_reset requests; manual policy only
+        input externalIn[]; // acknowledged admission for externally controlled participants
+        output externalOut[];
+        output monitorOut[]; // passive protocol outcomes and optional wire samples
         output rxOut[];
         output bitTap;
 }

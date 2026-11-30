@@ -1,3 +1,4 @@
+#include "../can/InputRejected.h"
 #include "CanBusModule.h"
 #include "CanEvent_m.h"
 
@@ -32,7 +33,8 @@ void CanBusModule::handleControllerRequest(CanEvent* input) {
     std::unique_ptr<CanEvent> request(input);
     const std::string ecu = request->getEcu();
     if (std::string(request->getEventType()) != "controller_reset" || !nodes.count(ecu))
-        throw cRuntimeError("controllerIn requires controller_reset for a known ECU");
+        throw InputRejected("invalid_controller_request",
+                            "controllerIn requires controller_reset for a known ECU");
 
     auto& node = nodes.at(ecu);
     const auto& ctl = node.can.controller();

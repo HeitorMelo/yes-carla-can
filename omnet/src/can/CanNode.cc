@@ -55,7 +55,6 @@ void CanNode::beginFrame() {
         return;
 
     receiver_.reset();
-    hasSampleOverride_ = false;
     activity_ = controller_.mayAcknowledge() ? NodeActivity::Receiving : NodeActivity::Idle;
 }
 

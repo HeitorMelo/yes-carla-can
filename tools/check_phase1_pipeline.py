@@ -66,8 +66,9 @@ class World:
         )
 
 
-def run(output, omnet, delta_ns, horizon_ns, extra_frames=()):
+def run(output, omnet, delta_ns, horizon_ns, extra_frames=(), controller=None, settings=()):
     bridge = Phase1Bridge.__new__(Phase1Bridge)
+    bridge.attack_controller = controller
     bridge.db = cantools.database.load_file(str(ROOT / "data/carla_multi_ecu.dbc"))
     bridge.message_producers = message_producers(
         bridge.db, ROOT / "data/carla_multi_ecu.dbc", ROOT / "integration/omnet/ecu_manifest.json"
@@ -89,7 +90,7 @@ def run(output, omnet, delta_ns, horizon_ns, extra_frames=()):
         return normal_releases(now, target) + due
 
     bridge.frame_releases = frame_releases
-    with simulator(output, omnet) as request, (output / "vehicle.jsonl").open("w") as log:
+    with simulator(output, omnet, settings) as request, (output / "vehicle.jsonl").open("w") as log:
         bridge.sync = request
         with redirect_stdout(log):
             for now in range(0, horizon_ns, delta_ns):
@@ -151,6 +152,33 @@ def main():
             FrameRelease(10_000, "Powertrain_ECU", 0x123, b"\x55", "unknown-id"),
             FrameRelease(20_000, "Powertrain_ECU", 0x600, b"\xff", "short-control"),
         ],
+    )
+    from attack_controller import AttackController
+
+    class RecordingController(AttackController):
+        def __init__(self):
+            super().__init__()
+            self.results = []
+
+        def on_result(self, result):
+            self.results.append(result)
+
+    controller = RecordingController()
+    uid = controller.reset_controller(1_000_000)
+    run(
+        output / "external-node",
+        omnet,
+        20_000_000,
+        60_000_000,
+        controller=controller,
+        settings=("--**.externalNodeEnabled=true",),
+    )
+    assert [r.target_ns for r in controller.results] == [20_000_000, 40_000_000, 60_000_000]
+    assert [(c.uid, c.status) for r in controller.results for c in r.commands] == [
+        (uid, "submitted")
+    ]
+    assert any(
+        o.event == "controller_reset_rejected" for r in controller.results for o in r.observations
     )
     print(
         f"PASS all DBC producers, application rejection, production transport, exact timing and causal controls: {output}"

@@ -25,6 +25,7 @@ implementations. Keep the observer read-only.
 | [Whole-bit contract](../omnet/docs/whole-bit-can-contract.md) | Implemented protocol rules, event order, inputs and explicit limits. |
 | [Capability roadmap](../omnet/docs/bit-level-simulation-requirements.md) | Six capability stages and their acceptance boundary. These are not six delivery phases. |
 | [Digital boundary and timing](../omnet/docs/digital-inputs-and-timing.md) | Five-point implementation audit, STEP2 grammar and current validation evidence. |
+| [Controlled node](../omnet/docs/external-node-interface.md) | Optional native participant, Python control hooks and bounded STEP3 interface. |
 | [Live runner](../omnet/docs/live-carla-check.md) | Reproduction commands, functional checks and RTF measurement scope. |
 | [Stage 1–2 record](../omnet/docs/stages-1-2-node-bus-plan.md) | Historical closure of the original node/bus milestone, followed by current status. |
 | [General model review](../omnet/docs/general-can-model-review.md) | Review steps 1–5 plus timing, implementation history and architectural limits. |
@@ -79,15 +80,16 @@ Node drives + connected digital inputs -> shared resolver -> local samples
 - Seven control signals affect CARLA. Four telemetry message types derive from
   actor state. Other message types use default values; transported messages do
   not imply event-driven sensors, doors, lights or autopilot are implemented.
-- Native `digitalIn` and `sampleFaultIn` exist. The live topology does not connect
-  producers to them, and STEP2 has no commands for them. Native controller
-  traces are optional files, not a Python controller-state response API.
+- The default live path uses STEP2. An opt-in `ExternalCanNode` connects the
+  existing admission handlers to Python through STEP3, including bounded
+  diagnostic observations. It has its own registered controller; it does not
+  change the passive observer or the selected protocol subset.
 
 ## Implemented integration contract
 
 | Area | Actual implementation |
 |---|---|
-| Transport | One authoritative ZeroMQ REQ/REP path. Text STEP2 requests and OK2/RX responses; legacy STEP retained. No JSON handshake, session IDs, reconnect protocol or structured ERROR response. |
+| Transport | One authoritative ZeroMQ REQ/REP path. Default STEP2 and OK2/RX; opt-in STEP3 adds timed inputs, command results, bounded observations and ERR3 request errors. Legacy STEP retained; no session handshake or reconnect protocol. |
 | Releases | Python owns the live integer-nanosecond DBC deadlines and sends exact release times. Standalone synthetic apps own their native timers. There is no duplicate live release producer. |
 | Nonperiodic messages | One startup release in the current Python scheduler; callback/on-change production remains separate work. |
 | Payload sampling | Values held from the CARLA snapshot/commands at the start of each window; no prediction of intra-window sensor values. |
@@ -104,7 +106,7 @@ Node drives + connected digital inputs -> shared resolver -> local samples
 | Capability stages 1–2 | Original contract/node ownership milestone complete; historical baseline had 23 scenarios. |
 | Stages 3–5 | Selected recovery, independent EOF completion, digital inputs and observation implemented. Expanded checker records 51 scenarios plus embedded core checks, including controller policies. Seeded threshold cases are not full escalation from zero counters. |
 | Stage 6 | Exact transport and causal integration implemented. Native standalone/coarse/fine comparisons and the production Python/native pipeline cover release/acceptance boundaries and all 17 DBC messages. |
-| Python checks | 110 passing Python tests after the application-boundary follow-up; native transport and deterministic pipeline checks also pass, including CAN-accepted unexpected-frame rejection. |
+| Python checks | 138 passing Python tests including the controlled-node interface; native transport and deterministic pipeline checks also pass, including CAN-accepted unexpected-frame rejection. |
 | Live CARLA | Two supplied runs: CARLA client/server 0.9.15, Town10HD_Opt, Tesla Model 3, 800 ticks at 20 ms per run. All 17 messages delivered, freshness expiry/resumption and motion observed; native exit 0. |
 | Performance | 16 simulated seconds in 1.047 s without rendering (RTF 15.28) and 3.834 s with rendering (RTF 4.17), on the supplied host and default DBC workload. Maximum reported clock error 358 ns. |
 
@@ -127,7 +129,7 @@ The remaining rows retain their separate scope.
 | Priority | Work | Acceptance boundary |
 |---|---|---|
 | Complete | Robust application receive handling | Unknown IDs, length/decode/range failures and invalid control mappings produce application rejection records without changing control freshness or terminating the batch. |
-| 2 | Generic input/replay and observation boundary | Connect bounded native inputs to the live topology and make required outcomes available without adding scenario-specific controller logic. |
+| Complete for selected inputs | Generic input and observation boundary | Optional native participant plus Python hooks carry bounded frames, whole-bit drives, local instrumentation and own-controller reset over STEP3. No scenario logic or separate process service; generic file replay remains separate. |
 | 3 | Configuration alignment | Enforce or remove descriptive manifest queue/ACK/timeout policies; validate actual runtime settings. Keep per-ECU queue ordering distinct from per-ECU capacity. |
 | Complete for selected policies | Controller policies | Per-node retry/one-shot, ACK/no-ACK and disabled/manual reset are implemented. One-shot also drops arbitration losers. Manual reset is explicit reinitialization, not automatic timed bus-off recovery. |
 | 5 | Broader protocol evidence | Validate sustained/repeated inputs from initially healthy counters and distinguish shared-wire inputs from local observation fixtures. |
@@ -149,10 +151,12 @@ can_cosim.py                  integer release schedule and transport validation
 can_vehicle_signals.py        control mappings and actor-state telemetry
 bridge_manager.py             CARLA/UI lifecycle and freshness policy
 phase1_bridge.py              production network/vehicle coordinator
+attack_controller.py          optional Python controlled-node interface
 tests/omnet/stage12/           native fixture and reference checks
 tests/                        Python tests
 tools/check_can_stages12.py    standalone/core checks
 tools/check_can_cosim.py       native transport/equivalence checks
+tools/check_external_node.py   optional participant and STEP3 checks
 tools/check_phase1_pipeline.py production pipeline with deterministic world
 tools/check_live_carla.py      supervised live check and RTF report
 ```

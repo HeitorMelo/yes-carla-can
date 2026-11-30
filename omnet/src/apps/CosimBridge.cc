@@ -1,5 +1,6 @@
 #include "../can/CosimProtocol.h"
 #include "CanMessages.h"
+#include "ExternalCanNode.h"
 
 #include <omnetpp.h>
 #include <zmq.h>
@@ -13,8 +14,8 @@ using namespace omnetpp;
 
 namespace canlab {
 
-// STEP target_ns, followed by ECU/decimal-ID/hex-payload lines. Incoming frames
-// are released now; the reply contains deliveries harvested through target_ns.
+// Authoritative lockstep barrier. STEP/STEP2 retain the frame/delivery path;
+// opt-in STEP3 adds timed node inputs and bounded observation results.
 class CosimBridge : public cSimpleModule {
 private:
     void* context = nullptr;
@@ -23,10 +24,13 @@ private:
     std::ostringstream deliveries;
     unsigned long sequence = 0;
     bool precise = false;
+    bool externalMode = false;
+    ExternalCanNode* externalNode = nullptr;
 
     void reply(const std::string& response);
     void receiveStep();
     void submitFrame(const ScheduledFrame& frame);
+    void submitNodeCommand(const NodeCommand& command);
     void recordDelivery(CanEvent* event);
 
 protected:
@@ -51,32 +55,68 @@ void CosimBridge::submitFrame(const ScheduledFrame& scheduled) {
     sendDelayed(event, SimTime(scheduled.releaseNs, SIMTIME_NS) - simTime(), "tx");
 }
 
+void CosimBridge::submitNodeCommand(const NodeCommand& command) {
+    auto* event = frameEvent("externalCommand", "tx_request", command.frame);
+    if (command.action == "DRIVE")
+        event->setEventType("digital_drive");
+    else if (command.action == "LOCAL_SAMPLE")
+        event->setEventType("sample_override");
+    else if (command.action == "RESET")
+        event->setEventType("controller_reset");
+    event->setCommandUid(command.uid.c_str());
+    event->setEcu(command.target.c_str());
+    event->setDominant(command.dominant);
+    event->setDurationBits(command.durationBits);
+    event->setSchedulingPriority(-2); // Input admission precedes same-time sampling.
+    sendDelayed(event, SimTime(command.timeNs, SIMTIME_NS) - simTime(), "externalCommand");
+}
+
 void CosimBridge::receiveStep() {
-    char buffer[65536];
-    const int length = zmq_recv(socket, buffer, sizeof(buffer), 0);
-    if (length < 0 || length >= static_cast<int>(sizeof(buffer)))
-        throw cRuntimeError("ZMQ receive failed or request too large");
+    // Malformed STEP3 batches can be corrected while the simulator stays paused.
+    for (;;) {
+        char buffer[65536];
+        const int length = zmq_recv(socket, buffer, sizeof(buffer), 0);
+        if (length < 0 || length >= static_cast<int>(sizeof(buffer)))
+            throw cRuntimeError("ZMQ receive failed or request too large");
 
-    std::istringstream input(std::string(buffer, length));
-    std::string line;
-    std::getline(input, line);
+        std::istringstream input(std::string(buffer, length));
+        std::string line;
+        std::getline(input, line);
 
-    if (line == "STOP") {
-        reply("BYE");
-        endSimulation();
+        if (line == "STOP") {
+            reply("BYE");
+            endSimulation();
+            return;
+        }
+
+        StepRequest request;
+        try {
+            request = parseStep(std::string(buffer, length), simTime().inUnit(SIMTIME_NS));
+        } catch (const std::invalid_argument& error) {
+            std::istringstream header(line);
+            std::string verb;
+            header >> verb;
+            if (verb == "STEP3") {
+                reply("ERR3 " + std::to_string(simTime().inUnit(SIMTIME_NS)) +
+                      " invalid_request\n");
+                continue;
+            }
+            throw cRuntimeError("Invalid step: %s", error.what());
+        }
+        if (request.external && !externalNode) {
+            reply("ERR3 " + std::to_string(simTime().inUnit(SIMTIME_NS)) +
+                  " external_node_disabled\n");
+            continue;
+        }
+        precise = request.precise;
+        externalMode = request.external;
+        for (const auto& frame : request.frames)
+            submitFrame(frame);
+        for (const auto& command : request.commands)
+            submitNodeCommand(command);
+        scheduleAt(SimTime(request.targetNs, SIMTIME_NS), barrier);
         return;
     }
-
-    StepRequest request;
-    try {
-        request = parseStep(std::string(buffer, length), simTime().inUnit(SIMTIME_NS));
-    } catch (const std::invalid_argument& error) {
-        throw cRuntimeError("Invalid step: %s", error.what());
-    }
-    precise = request.precise;
-    for (const auto& frame : request.frames)
-        submitFrame(frame);
-    scheduleAt(SimTime(request.targetNs, SIMTIME_NS), barrier);
 }
 
 void CosimBridge::recordDelivery(CanEvent* message) {
@@ -97,6 +137,10 @@ void CosimBridge::recordDelivery(CanEvent* message) {
 }
 
 void CosimBridge::initialize() {
+    auto* module = getParentModule()->getSubmodule("external");
+    externalNode = dynamic_cast<ExternalCanNode*>(module);
+    if (module && !externalNode)
+        throw cRuntimeError("externalNodeType must use an ExternalCanNode C++ subclass");
     context = zmq_ctx_new();
     socket = zmq_socket(context, ZMQ_REP);
 
@@ -117,9 +161,11 @@ void CosimBridge::handleMessage(cMessage* message) {
     }
 
     if (simTime() != SIMTIME_ZERO) {
-        const auto header =
-            precise ? "OK2 " + std::to_string(simTime().inUnit(SIMTIME_NS)) + '\n' : "OK\n";
-        reply(header + deliveries.str());
+        const auto header = precise ? std::string(externalMode ? "OK3 " : "OK2 ") +
+                                          std::to_string(simTime().inUnit(SIMTIME_NS)) + '\n'
+                                    : "OK\n";
+        const auto nodeRecords = externalNode ? externalNode->drain() : std::string();
+        reply(header + deliveries.str() + (externalMode ? nodeRecords : std::string()));
         deliveries.str("");
         deliveries.clear();
     }

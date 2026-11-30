@@ -270,6 +270,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--steer", type=float, default=0.0)
     parser.add_argument("--timeout", type=float, default=30.0)
     parser.add_argument(
+        "--attack-controller",
+        default=None,
+        help="optional external-node Python controller as module:Class",
+    )
+    parser.add_argument(
         "--rendering", action="store_true", help="enable CARLA rendering for camera sensors"
     )
     parser.add_argument(

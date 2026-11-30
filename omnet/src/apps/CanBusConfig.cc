@@ -10,6 +10,10 @@ using namespace omnetpp;
 namespace canlab {
 
 void CanBusModule::initialize() {
+    monitorWireSamples = par("monitorWireSamples").boolValue();
+    if (gateSize("externalIn") != gateSize("externalOut"))
+        throw cRuntimeError("external input/result gate counts must match");
+
     // Bus timing and queue capacity.
     bitDuration = SimTime(par("bitDuration"));
     if (bitDuration < SimTime(2, SIMTIME_NS) ||

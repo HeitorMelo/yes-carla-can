@@ -31,8 +31,9 @@ The joint implementation plan for Stages 1 and 2 is in
   survives later transmitter failure and can be followed by an accepted retry.
 - The passive observer covers every scheduled sample and explicit quiescent
   idle spans. Optional traces distinguish each node's local observation.
-- Native bounded whole-bit inputs exist, but the live topology/transport does
-  not expose those inputs or a controller-state response API to Python.
+- Native bounded inputs are available through the opt-in
+  [controlled-node STEP3 interface](external-node-interface.md), including
+  diagnostic observations. The default live path remains STEP2.
 - Supplied 800-tick live runs cover delivery, freshness expiry/resumption,
   motion and default-workload performance, with and without rendering. Their
   scope and braking limitation are in the [evidence record](digital-inputs-and-timing.md#supplied-complete-live-runs--reviewed-2026-11-29).

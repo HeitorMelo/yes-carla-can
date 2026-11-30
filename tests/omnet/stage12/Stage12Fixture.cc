@@ -128,6 +128,13 @@ void checkNodeOwnership() {
     require(second.activity() == NodeActivity::Receiving && second.controller().tec() == 0,
             "arbitration loss switches to reception without counter penalty");
 
+    CanNode pending;
+    pending.overrideNextSample(false);
+    pending.beginFrame();
+    pending.startTransmit(frame);
+    require(pending.sample(true, 0).transmitted == TxObservation::BitError,
+            "an admitted next-sample override survives SOF initialization");
+
     first.overrideNextSample(!first.transmitBit().dominant);
     require(first.sample(first.transmitBit().dominant, 2000).transmitted == TxObservation::BitError,
             "transmitter interprets its own one-shot sample override");
@@ -476,8 +483,21 @@ void checkDigitalAndProtocol() {
     const auto step = parseStep("STEP2 200000\nFRAME 123 Powertrain_ECU 291 55 frame:123", 0);
     require(step.precise && step.frames[0].releaseNs == 123 && step.frames[0].frame.data[0] == 0x55,
             "precise requests retain release time and content");
-    for (const auto* invalid : {"STEP2 0", "STEP2 2\nFRAME 3 Powertrain_ECU 291 55 uid",
-                                "STEP2 2\nFRAME -1 Powertrain_ECU 291 55 uid"}) {
+    const auto controlled = parseStep("STEP3 200000\nNODE 123 node:1 SEND 291 55\n"
+                                      "NODE 124 node:2 DRIVE 0 3\n"
+                                      "NODE 125 node:3 LOCAL_SAMPLE Body_ECU 1\n"
+                                      "NODE 126 node:4 RESET",
+                                      0);
+    require(controlled.external && controlled.commands.size() == 4 &&
+                controlled.commands[0].frame.data[0] == 0x55 &&
+                controlled.commands[1].durationBits == 3 &&
+                controlled.commands[2].target == "Body_ECU",
+            "external commands retain bounded typed inputs and exact times");
+    for (const auto* invalid :
+         {"STEP2 0", "STEP2 2\nFRAME 3 Powertrain_ECU 291 55 uid",
+          "STEP2 2\nFRAME -1 Powertrain_ECU 291 55 uid", "STEP2 2\nNODE 0 x RESET",
+          "STEP3 2\nNODE 0 x RESET\nNODE 1 x RESET", "STEP3 2\nNODE 0 x DRIVE 1 65537",
+          "STEP3 2\nNODE 0 x DRIVE 2 1", "STEP3 2\nNODE 0 x RESET extra"}) {
         rejected = false;
         try {
             parseStep(invalid, 0);

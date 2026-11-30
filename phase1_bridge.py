@@ -10,6 +10,7 @@ from cantools.database.errors import DecodeError
 from bridge_manager import CarlaCanLockstepBridge, parse_args
 from can_vehicle_signals import CONTROL_SIGNALS, TELEMETRY_MESSAGES
 from can_cosim import NANOSECONDS, ReleaseSchedule, nanoseconds, step_request, step_response
+from can_cosim import node_step_request, node_step_response
 
 
 class ApplicationFrameError(ValueError):
@@ -18,6 +19,7 @@ class ApplicationFrameError(ValueError):
 
 class Phase1Bridge(CarlaCanLockstepBridge):
     endpoint = "tcp://127.0.0.1:5557"
+    attack_controller = None
 
     def setup_sockets(self):
         self.sync.setsockopt(zmq.LINGER, 0)
@@ -136,11 +138,22 @@ class Phase1Bridge(CarlaCanLockstepBridge):
         if now_ns != self.network_ns:
             raise ValueError("CARLA and network windows must be contiguous")
         frames = self.frame_releases(now_ns, target_ns)
-        self.sync.send_string(step_request(now_ns, target_ns, frames))
-        deliveries = step_response(self.sync.recv_string(), now_ns, target_ns)
+        controller = self.attack_controller
+        commands = list(controller.plan_window(now_ns, target_ns)) if controller else []
+        request = (
+            node_step_request(now_ns, target_ns, frames, commands)
+            if controller
+            else step_request(now_ns, target_ns, frames)
+        )
+        self.sync.send_string(request)
+        response = self.sync.recv_string()
+        result = node_step_response(response, now_ns, target_ns, commands) if controller else None
+        deliveries = result.deliveries if result else step_response(response, now_ns, target_ns)
         for delivery in deliveries:
             self.receive_delivery(delivery, target_ns)
         self.network_ns = target_ns
+        if controller:
+            controller.receive_result(result)
 
     def advance_vehicle(self, target_ns):
         frame = self.world.tick()
@@ -203,10 +216,18 @@ class Phase1Bridge(CarlaCanLockstepBridge):
 def main():
     options = vars(parse_args())
     max_ticks = options.pop("max_ticks")
+    controller_reference = options.pop("attack_controller")
     options["dbc_path"] = options.pop("dbc")
     options["manifest_path"] = options.pop("manifest")
     try:
-        Phase1Bridge(**options).run(max_ticks)
+        controller = None
+        if controller_reference:
+            from attack_controller import load_controller
+
+            controller = load_controller(controller_reference)
+        bridge = Phase1Bridge(**options)
+        bridge.attack_controller = controller
+        bridge.run(max_ticks)
     except KeyboardInterrupt:
         print("[co-sim] stopped")
 

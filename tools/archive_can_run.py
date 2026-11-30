@@ -71,6 +71,7 @@ def main() -> int:
             "scripts/omnet_env.sh",
             "scripts/run_phase1_cosim.sh",
             "phase1_bridge.py",
+            "attack_controller.py",
             "bridge_manager.py",
             "can_cosim.py",
             "can_vehicle_signals.py",

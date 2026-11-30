@@ -25,4 +25,7 @@ packet CanEvent
     int64_t acceptedTimeNs = 0;
     string sourceEcu;
     bool observedDominant = false;
+    string commandUid;
+    string status;
+    string reason;
 }

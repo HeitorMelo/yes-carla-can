@@ -19,7 +19,7 @@ from can_cosim import FrameRelease, step_request, step_response
 
 
 @contextmanager
-def simulator(output, omnet):
+def simulator(output, omnet, settings=()):
     output.mkdir(parents=True, exist_ok=True)
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -46,6 +46,7 @@ def simulator(output, omnet):
                 f'--**.bridge.endpoint="{endpoint}"',
                 '--**.bus.traceFile="events.jsonl"',
                 "--**.observer.enabled=true",
+                *settings,
             ],
             cwd=output,
             env=env,

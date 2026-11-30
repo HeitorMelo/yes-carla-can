@@ -1,3 +1,4 @@
+#include "../can/InputRejected.h"
 #include "CanBusModule.h"
 #include "CanMessages.h"
 
@@ -21,7 +22,7 @@ void CanBusModule::requeueHead(const PendingFrame& frame) {
 void CanBusModule::acceptRequest(CanEvent* message) {
     std::unique_ptr<CanEvent> request(message);
     if (std::string(request->getEventType()) != "tx_request")
-        throw cRuntimeError("bus txIn accepts only tx_request messages");
+        throw InputRejected("invalid_frame_request", "bus txIn accepts only tx_request messages");
 
     PendingFrame pending;
     pending.ecu = request->getEcu();
@@ -30,7 +31,8 @@ void CanBusModule::acceptRequest(CanEvent* message) {
 
     if (!nodes.count(pending.ecu) || !simulationToken(pending.uid) || request->getCanId() < 0 ||
         request->getCanId() > 0x7ff || request->getDlc() < 0 || request->getDlc() > 8) {
-        throw cRuntimeError("CAN request has unknown ECU or invalid standard ID/DLC");
+        throw InputRejected("invalid_frame",
+                            "CAN request has unknown ECU or invalid standard ID/DLC");
     }
 
     pending.frame = eventFrame(*request);
