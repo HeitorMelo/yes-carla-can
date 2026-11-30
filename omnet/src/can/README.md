@@ -14,6 +14,9 @@ rules can be checked in a normal compiler environment.
   sample, the caller commits arbitration/errors, `commitReceive`, `commitTransmit` and
   `commitRecovery`. Queue ownership, frame UIDs and absolute scheduling stay in
   the adapter.
+- `ControllerPolicy.h`: per-node retry, ACK and explicit reset choices. Defaults
+  retain automatic retry, ACK participation and persistent bus-off. One-shot
+  drops the request after an error or arbitration loss; no-ACK still receives.
 - `BitRun.h`: shared consecutive-bit bookkeeping for serialization, batch and
   incremental reception, and passive observers. Each caller retains its own
   protocol phase and chooses when stuffing applies.
@@ -108,3 +111,9 @@ shares safe identifier tokens across configuration and transport. `CosimProtocol
 is the pure C++ parser for exact scheduled releases. These helpers contain no
 OMNeT++ dependency. The digital input, observation and timing contract is in
 `omnet/docs/digital-inputs-and-timing.md`.
+
+`CanNode::resetBusOff` permits explicit reinitialization only under the manual
+policy. The adapter waits for a quiescent bus, clears stale metadata and retains
+the node's policy; removed frames are not restored. This does not implement
+automatic timed bus-off recovery. See
+[the policy contract](../../docs/controller-policies-and-application-boundary.md).

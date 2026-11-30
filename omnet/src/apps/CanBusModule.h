@@ -44,6 +44,7 @@ private:
         PendingFrame recoveryFrame;
         PendingFrame receiveContext;
         omnetpp::simtime_t eligibleAt = SIMTIME_ZERO;
+        bool resetRequested = false;
     };
 
     enum SelfKind { StartBus = 1, BeginBit = 2, ResolveBit = 3 };
@@ -63,6 +64,7 @@ private:
     omnetpp::simtime_t bitStartTime;
     omnetpp::simtime_t idleSince = SIMTIME_ZERO;
     bool clockPaused = true;
+    bool hasPendingControllerResets = false;
     DigitalInput digital;
     void acceptDigital(CanEvent* input);
     void pauseClock();
@@ -111,6 +113,11 @@ private:
     void finishAttempt();
     void scheduleBusStart(omnetpp::simtime_t when);
     void handleSampleOverride(CanEvent* fault);
+
+    // Per-controller configuration and explicit reset admission (CanBusPolicies.cc).
+    void configurePolicies();
+    void handleControllerRequest(CanEvent* request);
+    void applyControllerResets();
 
     // Read-only outputs (CanBusTrace.cc).
     void writeTrace(const char* eventName, const char* reason, int bit = -1, const char* field = "",

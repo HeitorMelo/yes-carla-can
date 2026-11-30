@@ -2,15 +2,18 @@
 
 ## Purpose and review boundary
 
-Review date: 2026-11-28. This review follows the bus and controller responsibilities
-rather than a catalogue of experiment categories. It covers the CAN core,
+Initial review: 2026-11-28; status reconciled 2026-11-29. This review follows
+bus and controller responsibilities rather than a catalogue of experiment
+categories. It covers the CAN core,
 OMNeT++ coordinator, experiment inputs, observation, verification and CARLA
 boundary. Review steps 1–5 and precise bridge timing are implemented for the
 selected digital profile. The five-point audit and current validation boundary
 are in [Digital inputs and timing](digital-inputs-and-timing.md). Native and
-stepped execution agree. A supplied live CARLA log passes a 500-tick timing
-smoke check; dynamic response, fallback transitions and performance remain
-unverified.
+stepped execution agree. Two supplied 800-tick live CARLA runs cover the default
+workload, freshness expiry/resumption and motion, with RTF 15.28 without
+rendering and 4.17 with rendering. Braking causality and sustained/high-load
+performance remain unverified. Historical implementation sections below retain
+their original counts and limitations; the current contract supersedes them.
 
 The present model is an ideal digital medium plus a bounded controller profile.
 `CanBus::resolve` combines dominant/recessive drives. It does not model voltage,
@@ -47,35 +50,37 @@ transmitter observe recessive at the ACK slot while the shared ACK remained
 dominant. The run produced zero ACK errors and three transmit successes. The
 first attempt should instead follow that transmitter's missing-ACK path.
 That established the original bug. Step 1 now classifies ACK from the
-transmitter's local observation, including during error-path sampling. The
-coordinator's final batch format checks skip ACK validation because the node
-already made that decision. Regression cases cover both disagreement
+transmitter's local observation, including during error-path sampling. At that
+milestone the coordinator's final batch checks skipped ACK validation; subsequent
+work removed batch validation from runtime delivery entirely. Regression cases cover both disagreement
 directions: a locally missing ACK on a dominant wire causes error/retry; a
 locally present ACK on a recessive wire permits transmit success. The original
 audit run is in ignored `results/can-general-review`.
 
 The original audit probes used unmodified production source and excluded the
-ZeroMQ bridge. The authorized step 1 follow-up now corrects these two findings
-and passes 23 standalone scenarios plus core reference checks. Review step 2
-below also introduces reusable node ownership. Recovery and independent completion are now covered by step 4 below; steps 5–6 remain proposals.
+ZeroMQ bridge. At step 1, corrections passed 23 standalone scenarios plus core
+reference checks. Steps 2–5 and timing were subsequently implemented; the
+expanded checker reached 38 scenarios at step 5 and now contains 51 including
+controller policies. The sections below distinguish that
+implementation history from current limitations.
 
-## Architectural limitations
+## Current architecture and remaining limits
 
-| Priority | Current implementation | General limitation | Change to make |
-|---|---|---|---|
-| Complete | Nodes own streams, drives, reservations and outcomes. One loop samples all activities. | Adapter admission still schedules FIFO heads at SOF. | Review steps 3–4 complete for the selected profile. |
-| Complete | Normal reception, recovery and idle share `resolveBit`. Each node chooses its drive and samples once. `reservesBus` controls attempt completion without requiring all nodes to detect an error. | Selected recovery sequences remain bounded by the current contract. | Shared-loop replacement complete; extend protocol rules separately. |
-| Complete | Concurrent same-ID streams interact on the bus; payload preselection is removed. | Frame requests still use the standard-data serializer. | Broader digital input forms remain separate work. |
-| First | `beginAttempt` resets eligible receivers; normal bit scheduling ends at the serialized frame length. | Frame starts, idle eligibility and resynchronization depend partly on coordinator knowledge. | Nodes recognize SOF and bus availability from their protocol states and samples; the coordinator only schedules time and external releases. |
-| Complete | Recovery emits flag/delimiter errors, extended dominance, overload and SOF transitions. | Analog timing and automatic bus-off recovery remain outside scope. | Preserve the explicit digital contract and role-specific counters. |
-| Complete | Receivers accept at EOF bit 6 and transmitters complete at bit 7. Local outcomes are committed independently; batch validation is offline. | Distinct outcomes may produce accepted copies across retries. | Retain frame UID and attempt provenance without suppressing delivery. |
-| Next | Frame requests are validated; local sample overrides now cover frame and recovery activities. | Arbitrary digital bus activity and sub-bit timing remain outside the application API. | Generalize inputs separately from controller protocol behavior. |
-| Complete | A local observation override is applied before frame or recovery sampling. | There is still one ideal synchronized sample point. | Add timing models only when explicitly required. |
-| Next | `CanReceiver` and batch decoding now share `CanFormat` field/CRC helpers and `BitRun` bookkeeping; acceptance and signaling phases remain separate. | Phase-specific behavior can still diverge. | Keep independent vectors for both paths; add controller policies only for documented differences. |
-| Next | The passive observer receives normal frame samples, not every error/idle interval. Trace payloads and identities default to one active transmission record. | Signal history and node conclusions are incomplete or tied to a single source frame. | Emit bus observations independently of frame metadata, then separate per-node observations, detection, accepted content and transmit outcomes. Preserve source UIDs only as simulator bookkeeping. |
-| Later integration | `CosimBridge` returns ID/payload only; Python stamps delivery with the harvest window and rounds periodic release to step boundaries. | Vehicle applications cannot yet use precise network delivery timing. | Carry original network timestamps and preserve release/boundary semantics when completing the CARLA integration. |
+| Area | Implemented | Remaining boundary |
+|---|---|---|
+| Node ownership | Each node owns TX/RX progress, counters, recovery, drives and outcomes. | The adapter owns absolute timing and FIFO admission at a new SOF. |
+| Shared loop and SOF | One resolve/sample/commit loop covers normal traffic, recovery and idle; idle receivers recognize SOF locally. | Pending transmitters do not join another source's already-started SOF. |
+| Concurrent streams | Same-ID streams can succeed together or detect their own mismatches. | Only standard Classical CAN data frames are serialized. |
+| Recovery | Local flag/delimiter errors, extended dominance, overload and intermission transitions are implemented. | Per-node retry/one-shot and explicit manual reset exist; automatic timed bus-off recovery is outside scope. |
+| Completion | Receiver acceptance at EOF bit 6 and TX completion at bit 7 are independent. | An accepted retry may legitimately produce another application delivery. |
+| Digital inputs | Bounded whole-bit drives and one pending local observation override per node. | The live topology/STEP2 does not connect or transport these inputs. Sub-bit timing is outside scope. |
+| Observation | Every scheduled wire sample, explicit idle spans, optional local samples, independent accepted content and source provenance. | Native trace files are not a controller-state export API to Python. |
+| Frame readers | Field/CRC helpers and consecutive-bit bookkeeping are shared; independent vectors exercise the different readers. | Batch full-frame validation and incremental acceptance intentionally differ; neither establishes full controller conformance. |
+| Vehicle timing | Exact release/acceptance nanoseconds, integer deadlines/freshness and causal tick-boundary application. | Actor values are held over a window; actuation is quantized to the physics tick. |
+| Configuration/application | DBC layout and ownership are checked; a global bounded queue and seven control mappings are active. | Manifest declarations are not runtime policy. Native policies now configure retry/ACK/reset; Python rejects incompatible frames without updating controls/freshness. Per-node queue capacities remain absent. |
+| Live evidence | Two 16-second default-workload runs pass timing, delivery, freshness and motion assertions. | Braking assertion needs a moving precondition; sustained/high-utilization performance and broader repeatability remain open. |
 
-## Proposed core structure
+## Implemented core structure
 
 ```text
 Application frame request              Bounded digital source
@@ -123,7 +128,7 @@ rewriting protocol rules. Sub-bit clocks, analog effects and topology should
 remain optional until a concrete study needs them. Idle intervals can be
 compressed when that preserves every node's state and timestamps.
 
-## Recommended implementation sequence
+## Implementation sequence and current completion
 
 1. **Complete:** correct reserved-bit receive behavior and local ACK decisions,
    replace the strict-r0 fixture trigger, and establish reference-based vectors.
@@ -140,16 +145,17 @@ compressed when that preserves every node's state and timestamps.
 5. **Complete for the selected whole-bit profile:** bounded independent digital
    inputs, per-node observation, continuous samples/idle spans and receiver-owned
    provenance. No additional controller policy is imposed.
-6. **Implementation complete; live timing smoke check passed:** exact
+6. **Implemented and live checked for the default workload:** exact
    release/acceptance nanoseconds, periodic deadlines and causal tick-boundary
    application. Native standalone, coarse/fine stepping and the production
    Python/native pipeline agree with constant source snapshots. The supplied
-   live log covers 500 ticks; dynamics and performance need separate checks.
+   complete live runs cover 800 ticks each, with/without rendering. The braking
+   precondition, sustained load and broader repeatability still need evidence.
 
-Steps 2–4 reorganize and complete the remaining protocol work represented by
-Stages 3–4; they should replace category-specific patches. Continuous trace
-coverage still relates to Stage 5, and CARLA agreement to Stage 6. This review
-is a proposed direction, not an assertion that those stages have been delivered.
+Review steps 2–4 implement the selected protocol work in roadmap Stages 3–4.
+Review step 5 maps to Stage 5 and precise integration to Stage 6. These selected
+capabilities are delivered; the broader validation and interface backlog is in
+the [current integration plan](../../integration/OMNET_CARLA_IMPLEMENTATION_PLAN.md).
 
 ## Step 2 implementation and readability follow-up (historical)
 
@@ -178,7 +184,7 @@ This completes review step 2. It does not complete roadmap Stages 3–6 or revie
 step 3: global phase labels, separate coordinator paths, same-ID restrictions,
 common completion and bounded error sequences remain as documented.
 
-## Whole implementation refactor
+## Whole implementation refactor (historical step 2 follow-up)
 
 The follow-up refactor covers the custom CAN core, OMNeT++ applications, CARLA
 Python bridge, build/run entry points and supporting check/archive/analyze tools.
@@ -266,7 +272,7 @@ transmit/recovery commits, local bus reservations and completion. The native
 build and strict C++17 warnings check pass. The localhost ZeroMQ check passes
 STEP boundaries, arbitration/payload ordering, one-time delivery harvest and STOP.
 
-## Step 4 — recovery transitions and independent completion
+## Step 4 — recovery transitions and independent completion (historical record)
 
 Implemented on 2026-11-29 in `CanErrorRecovery`, `CanNode`, `CanReceiver` and the
 shared coordinator. The [current contract](whole-bit-can-contract.md) supersedes
@@ -310,6 +316,7 @@ winner. Registered transmitters can all lose to an independent digital source.
 Ambiguous or raw sources retain explicit unknown provenance. Idle sampling and
 all recovery samples are observable; quiescent intervals are represented as spans.
 
-Actual CARLA physics/runtime and performance validation remain distinct from
-implementation and deterministic pipeline verification. No real-time claim is
-made by this follow-up.
+The subsequent supplied complete CARLA runs validate default-workload timing,
+freshness and motion, with measured RTF above 1.0 on that host. They do not
+establish braking-induced stopping, worst-case load or general real-time
+guarantees. See the [current evidence](digital-inputs-and-timing.md#supplied-complete-live-runs--reviewed-2026-11-29).

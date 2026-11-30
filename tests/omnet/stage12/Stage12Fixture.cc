@@ -487,14 +487,45 @@ void checkDigitalAndProtocol() {
         require(rejected, "invalid scheduled windows fail before submission");
     }
 }
+void checkControllerPolicies() {
+    CanNode disabled(256);
+    require(!disabled.resetBusOff(), "default bus-off policy forbids reset");
+
+    CanNode manual(256, 42);
+    manual.setPolicy(ControllerPolicy{false, false, BusOffReset::Manual});
+    require(manual.resetBusOff() && manual.controller().tec() == 0 &&
+                manual.controller().rec() == 0 && manual.activity() == NodeActivity::Idle,
+            "manual reinitialization clears controller and protocol state");
+    require(!manual.policy().automaticRetry && !manual.policy().acknowledge &&
+                manual.policy().busOffReset == BusOffReset::Manual && !manual.resetBusOff(),
+            "reset preserves policy and cannot reset a healthy controller");
+
+    CanFrame frame;
+    frame.id = 0x123;
+    frame.dlc = 1;
+    frame.data[0] = 0x55;
+    bool ackSlot = false;
+    for (const auto& bit : CanCodec::serialize(frame).bits) {
+        if (bit.field == Field::ACK) {
+            ackSlot = true;
+            require(!manual.canAcknowledge() && !manual.drivesDominant(),
+                    "per-node ACK suppression releases the ACK slot");
+        }
+        const auto sample = manual.sample(bit.dominant, 0);
+        manual.commitReceive(sample);
+    }
+    require(ackSlot && manual.controller().rec() == 0,
+            "ACK suppression does not disable reception");
+}
 } // namespace
 
 class Stage12Fixture : public cSimpleModule {
     std::vector<CanEvent*> pending;
 
-    void scheduleInput(std::int64_t at, const std::string& ecu, bool dominant, int bits = 0) {
+    void scheduleInput(std::int64_t at, const std::string& ecu, bool dominant, int bits = 0,
+                       const char* type = nullptr) {
         auto* input = new CanEvent("fixtureInput");
-        input->setEventType(bits ? "digital_drive" : "sample_override");
+        input->setEventType(type ? type : bits ? "digital_drive" : "sample_override");
         input->setEcu(ecu.c_str());
         input->setDominant(dominant);
         input->setDurationBits(bits);
@@ -528,6 +559,18 @@ protected:
         checkRecoveryTransitions();
         checkIndependentCompletion();
         checkDigitalAndProtocol();
+        checkControllerPolicies();
+        std::istringstream resets(par("resetSpecs").stdstringValue());
+        std::string row;
+        while (std::getline(resets, row, ';')) {
+            std::replace(row.begin(), row.end(), ',', ' ');
+            std::istringstream fields(row);
+            std::int64_t at;
+            std::string ecu, extra;
+            if (!(fields >> at >> ecu) || at < 0 || fields >> extra)
+                throw cRuntimeError("invalid reset fixture specification");
+            scheduleInput(at, ecu, false, 0, "controller_reset");
+        }
         if (par("enabled").boolValue()) {
             const auto specs = par("sampleSpecs").stdstringValue();
             if (specs.empty())
@@ -549,7 +592,10 @@ protected:
     void handleMessage(cMessage* message) override {
         auto* input = check_and_cast<CanEvent*>(message);
         pending.erase(std::find(pending.begin(), pending.end(), input));
-        send(input, input->getDurationBits() ? "digital" : "sample");
+        if (std::string(input->getEventType()) == "controller_reset")
+            send(input, "controller");
+        else
+            send(input, input->getDurationBits() ? "digital" : "sample");
     }
 
     void finish() override {

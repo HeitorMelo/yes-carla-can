@@ -5,9 +5,10 @@
 Review step 5 and the timing implementation are complete for the selected
 whole-bit model. The five-point audit below ties the protocol work to the
 vehicle boundary. Native simulation and the production Python/native pipeline
-are checked. A user-supplied live CARLA log from another computer also passes
-the 500-tick timing smoke check below. Dynamic control response, stale-input
-fallback and runtime performance remain unverified by that log.
+are checked. Two supplied complete live CARLA runs cover 800 ticks each,
+freshness expiry/resumption, motion and default-workload RTF, with and without
+rendering. The earlier 500-tick log remains historical timing smoke evidence.
+See the complete-run evidence below for the braking and performance limits.
 
 ## Five-point audit
 
@@ -161,9 +162,9 @@ python3 -m pytest -q tests
 The two transport checks need local sockets and pyzmq; the production pipeline
 check also uses the project's CARLA Python SDK and cantools, with an explicit
 world double. Build dependencies are unchanged. Generated evidence stays in
-ignored `results/` directories. The live smoke check below complements these
-checks; representative dynamics and wall-clock measurements are still required
-before broader vehicle or performance claims.
+ignored `results/` directories; selected supplied live archives are tracked.
+The complete live checks below complement these checks. Braking causality,
+sustained/high-utilization performance and broader repeatability remain open.
 
 ### Live CARLA check on another computer
 
@@ -195,7 +196,7 @@ also contains human-readable progress output; select JSON records when parsing.
 Repeat with the representative workload and measure wall time before making
 any RTF claim. The supplied run below covers the timing smoke check only.
 
-### Supplied live run — reviewed 2026-11-29
+### Historical smoke run — reviewed 2026-11-29
 
 Evidence: `results/live-carla/vehicle.jsonl`, supplied by the user from another
 computer. SHA-256:
@@ -220,7 +221,45 @@ stale-input fallback transition. Wall-clock duration is absent, so RTF cannot
 be computed. The log reports only four telemetry types and seven control
 acceptance times; it alone does not establish delivery of all 17 DBC messages.
 
-### Verification completed for this change
+### Supplied complete live runs — reviewed 2026-11-29
+
+The selected live reports/logs were tracked in original commit `e04181b`
+(now `3ebebaf` after attribution correction). Both report
+base revision `a432fe3`; the rendering run additionally records the updated
+runner hash corresponding to the rendering option committed with the evidence.
+The production coordinator, signal mappings, DBC and manifest hashes matched
+the source at that review checkpoint. Subsequent application rejection and
+controller policies are checked separately below and were not live rerun. These are supplied runs, not live runs repeated during
+the documentation reconciliation.
+
+| Run | Evidence | Simulated time | Measured loop wall time | RTF |
+|---|---|---|---|---|
+| Without rendering | [report](../../results/live-carla-complete/report.json), [vehicle log](../../results/live-carla-complete/vehicle.jsonl), [native log](../../results/live-carla-complete/native.log) | 16 s / 800 ticks | 1.047260 s | 15.28 |
+| With rendering | [report](../../results/live-carla-rendered/report.json), [vehicle log](../../results/live-carla-rendered/vehicle.jsonl), [native log](../../results/live-carla-rendered/native.log) | 16 s / 800 ticks | 3.834266 s | 4.17 |
+
+Both use CARLA client/server 0.9.15, Town10HD_Opt, Tesla Model 3 and a 20 ms
+fixed step. Independent log review confirms consecutive frames, ordered
+release/acceptance/harvest timestamps, no duplicate delivery UIDs, 1,265 accepted
+deliveries covering all 17 DBC messages, and a maximum clock error of 358 ns.
+Each run omits 20 throttle releases and demonstrates freshness expiry followed
+by resumed nonzero throttle. Native exit status is zero and the reports contain
+no functional failures. Vehicle speed exceeds 1 m/s and steering changes heading
+by about 13.5 degrees during the steering interval.
+
+Limits of this evidence:
+
+- The vehicle is already at approximately 0.011 m/s before braking starts.
+  Final stopped speed therefore does not establish braking-induced deceleration.
+- Seven control mappings and four actor-state telemetry types are active. The
+  other transported messages use defaults, not event-driven sensor/body logic.
+- The workload delivers about 79 frames/s. Passing RTF 1.0 here does not
+  establish sustained or high-utilization performance, nor hardware independence.
+- RTF excludes initial vehicle/server setup and final world teardown; it includes
+  loop validation/logging and STOP. Rendering also updates the spectator.
+- The complete runs do not exercise native digital-drive/observation inputs,
+  which are not connected in the current live topology.
+
+### Historical development verification
 
 - Native build and strict C++17 core warning checks.
 - All 90 Python tests and 38 standalone scenarios.
@@ -229,3 +268,13 @@ acceptance times; it alone does not establish delivery of all 17 DBC messages.
 - All 17 DBC producers through the production Python/native pipeline with
   20 ms and 7 ms windows and a deterministic vehicle world.
 - All eight existing standalone profiles, plus run archival and manifest checks.
+
+Those counts describe the step-5 development checkpoint. The subsequent live
+runner added eight Python cases; the last recorded development suite passed
+98 tests. The later application-boundary/controller-policy follow-up passes
+110 Python tests, 51 standalone scenarios, strict C++17 core checks, native
+transport/equivalence and the production deterministic-world pipeline. The
+pipeline now also submits unknown-ID and short-payload frames through native
+CAN and verifies application rejection without freshness refresh. No new live
+CARLA run is claimed. See [the policy contract](controller-policies-and-application-boundary.md)
+and [remaining work](../../integration/OMNET_CARLA_IMPLEMENTATION_PLAN.md).

@@ -2,8 +2,9 @@
 
 This directory contains the standalone Phase 1 CAN simulation. It uses a
 custom bit-event backend; see [the implementation plan](../integration/OMNET_CARLA_IMPLEMENTATION_PLAN.md).
-See [Phase 1 progress and fidelity](docs/phase1-progress.md) for validation
-evidence and the limits of the model.
+See the [current contract](docs/whole-bit-can-contract.md) for model limits and
+[validation record](docs/digital-inputs-and-timing.md) for current evidence.
+[Phase 1 progress](docs/phase1-progress.md) records historical source-branch results.
 CARLA, the external ECU repositories, and SocketCAN are not needed to run this experiment. The shared executable requires ZeroMQ development headers and library at build time.
 
 ## Install the headless toolchain
@@ -50,13 +51,14 @@ field positions, stuffing, and decoded identifiers. `freshness.jsonl` records
 the gateway's fresh/stale brake-command observations. It is a diagnostic sink,
 not a vehicle-control fallback.
 
-Stages 1–2 are complete for the [selected whole-bit contract](docs/whole-bit-can-contract.md).
-Nodes independently handle ordinary active/passive signaling and recovery,
-including a passive receiver's local error and a passive transmitter's failure
-with active receiver responses. Broader error combinations remain explicitly
-unsupported. The [completion record](docs/stages-1-2-node-bus-plan.md) contains
-the scope and results. Reproduce the standalone checks with
-`python3 tools/check_can_stages12.py`; they do not require ZeroMQ headers.
+The selected capability stages 1–5 are implemented: local node ownership,
+shared normal/recovery/idle sampling, active/passive recovery and confinement,
+independent EOF completion, bounded digital inputs and passive observation.
+Stage 6 precise timing is implemented and live checked for the default DBC
+workload. Read the [roadmap](docs/bit-level-simulation-requirements.md) for the
+acceptance boundary; these capability stages differ from the original two
+standalone/integration delivery phases. Reproduce native/core checks with
+`python3 tools/check_can_stages12.py`; that temporary build excludes ZeroMQ.
 
 ## CARLA integration with the Phase 1 CAN engine
 
@@ -78,42 +80,52 @@ use WASD/arrows and space. The coordinator selects or creates a vehicle and,
 with `--rendering`, follows it with the spectator camera. Close the controls
 window or interrupt the coordinator to stop OMNeT++; stop CARLA separately.
 
-Each request contains all DBC frames due at the start of the 20 ms window;
-OMNeT++ simulates arbitration and bits and returns the frames accepted by the
-actuator gateway before the boundary. Frames still in flight remain in the
-engine for the next step. DBC periods are sampled on 20 ms boundaries rather
-than independently scheduled inside each window, and delivery timestamps in
-the console are harvest-window times. Motion telemetry is sampled from CARLA
-actor state, not attached sensor devices. The same model restrictions described
-above apply; this integration is not evidence of full CAN conformance. The
-legacy SocketCAN modules are not part of this launch.
+Each STEP2 request includes exact release times for all due DBC frames through
+the target, including multiple releases inside a window. Payload values are
+held from the starting CARLA snapshot. OMNeT++ returns exact acceptance times,
+full payloads and receiver/provenance metadata; in-flight frames survive step
+boundaries. Python freshness uses acceptance times. CARLA ticks with the prior
+applied controls, then applies the newly accepted controls at the reached
+boundary. Periodic releases and delivery timestamps are not rounded to 20 ms.
+See the [timing contract](docs/digital-inputs-and-timing.md).
 
-### Local verification and outstanding problems
+Seven signal mappings affect CARLA controls; four telemetry message types are
+sampled from actor state, not attached sensor devices. Other message types use
+default signal values. Callback-driven sensors/body events and per-ECU
+application subscriptions remain separate work. Native digital inputs/local
+observation overrides are not exposed by STEP2 or wired in the live topology.
 
-On 2026-11-27, a local run used CARLA 0.9.15, OMNeT++ 6.0.2 and Python 3.9.
-A 100-tick run (two simulated seconds) completed, returned GNSS and IMU frames,
-and applied a received throttle command. A second 100-tick run completed with
-rendering and the controls window enabled. A separate request carrying two CAN
-frames returned both IDs and their original payloads. The CAN core checks,
-reference vectors, manifest check and configuration check were reported as passing on the source branch. These are
-smoke checks; they do not establish end-to-end determinism, timing accuracy,
-attack behavior, keyboard response under load, or full protocol conformance.
+### Live verification and current limits
 
-- The bit-event engine supports the Stage 1–2 profile above. Broader confinement
-  and error combinations, separate EOF completion and continuous observation
-  remain later-stage work.
-- Periodic DBC releases are rounded to coordinator step boundaries. Returned
-  frames have window timestamps, not their precise simulated delivery times.
-  The single gateway receives valid deliveries; this setup does not model
-  per-ECU application subscriptions or event-driven CARLA sensors.
-- The current bridge blocks waiting for a request; it has no server-side idle
-  timeout or automatic recovery if its peer disappears. Start OMNeT++ before
-  the coordinator and terminate any leftover processes after a failed run.
-- CARLA reported a segmentation fault when interrupted after each local run.
-  OMNeT++ exited after the coordinator's `STOP` message. The CARLA shutdown
-  fault has not been diagnosed.
-- The OMNeT++ executable now links against ZeroMQ, including for standalone
-  configurations built with `scripts/build_omnet.sh`.
+For a supervised run, start CARLA only and use
+`python3 tools/check_live_carla.py --output results/live-carla-new`.
+The runner starts its own OMNeT++ child; do not also start the manual runner.
+Use an empty CARLA world and see [the instructions](docs/live-carla-check.md)
+for rendering, dependencies and expected artifacts.
+
+Two supplied CARLA 0.9.15 runs on Town10HD_Opt complete 800 ticks each at 20 ms.
+Both deliver all 17 DBC messages, exercise freshness expiry/resumption, and pass
+motion/timing assertions. RTF is 15.28 without rendering and 4.17 with rendering;
+maximum reported clock error is 358 ns. These results apply to that host and
+the default workload. The vehicle was nearly stopped before braking, so the
+final-speed assertion alone does not validate braking-induced deceleration.
+Sustained/high-utilization RTF and broader repeatability remain unverified.
+See [the evidence](docs/digital-inputs-and-timing.md#supplied-complete-live-runs--reviewed-2026-11-29).
+
+The bridge still waits synchronously for the next request; it has no native
+peer-loss timeout or reconnect protocol. Python socket timeouts and the
+supervised runner provide bounded client/child cleanup. Unknown DBC IDs and incompatible accepted payloads now emit application
+rejections without changing controls/freshness or terminating the batch. Native
+retry, ACK and reset policies are configurable per node; see the
+[policy contract](docs/controller-policies-and-application-boundary.md). Manifest
+per-node queue capacities and ACK declarations are still not loaded at runtime.
+The [integration plan](../integration/OMNET_CARLA_IMPLEMENTATION_PLAN.md)
+tracks these follow-ups without reopening completed core stages.
+
+Earlier 2026-11-27 smoke runs and a CARLA shutdown segmentation fault are
+historical observations. The new runner leaves the server running, so those
+archives do not establish that the old server-interruption issue is resolved.
+The existing SocketCAN modules are not part of this launch.
 
 ## Implementation review path
 
@@ -125,7 +137,7 @@ separate files. `omnet/.clang-format` records their formatting style.
 At the vehicle boundary, read `can_vehicle_signals.py` for the shared control
 mappings and signal bounds, `bridge_manager.py` for CARLA/UI lifecycle and
 control expiry, and `phase1_bridge.py` for periodic release, STEP exchanges and
-received deliveries. Their existing scheduling and expiry rules are preserved.
+received deliveries. `can_cosim.py` owns integer deadlines and STEP2 validation.
 
 The build/run entry points share `scripts/omnet_env.sh`. The Stage 1–2 checker
 is grouped by behavior; the analyzer separates per-event counter rules from

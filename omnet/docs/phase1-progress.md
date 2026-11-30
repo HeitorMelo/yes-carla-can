@@ -1,8 +1,11 @@
 # Phase 1 progress: CAN simulation and passive timing analysis
 
-This page records the source Phase 1 branch's historical results. Stages 1–2
-are now complete for their selected profile; the current implementation and
-reproducible evidence are in the [completion record](stages-1-2-node-bus-plan.md).
+This page records the source Phase 1 branch's historical results. It is not
+the current status or feature matrix. The selected capability stages 1–6 are
+implemented, with bounded native and supplied live validation described in the
+[integration plan](../../integration/OMNET_CARLA_IMPLEMENTATION_PLAN.md) and
+[current evidence record](digital-inputs-and-timing.md). The
+[Stage 1–2 completion record](stages-1-2-node-bus-plan.md) preserves that milestone.
 Historical limitations below describe the earlier source branch.
 
 The source branch's passive Phase 1 implementation and validation suite were

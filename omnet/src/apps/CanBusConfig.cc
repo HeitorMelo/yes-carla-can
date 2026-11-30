@@ -53,6 +53,8 @@ void CanBusModule::initialize() {
         nodes.at(ecu).can = CanNode(tec, rec);
     }
 
+    configurePolicies();
+
     // Application delivery gates. All configured controllers still sample the bus.
     receiverNames = cStringTokenizer(par("receiverNames").stringValue(), ",").asVector();
     if (receiverNames.size() != static_cast<size_t>(gateSize("rxOut")))

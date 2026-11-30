@@ -12,10 +12,12 @@ simple Stage12Fixture
         int digitalStartNs = default(10001);
         string digitalBits = default(""); // literal whole-bit waveform, 1 means dominant
         string sampleSpecs = default(""); // time_ns,ECU,dominant entries separated by semicolons
+        string resetSpecs = default(""); // time_ns,ECU entries separated by semicolons
         @class(Stage12Fixture);
     gates:
         output sample;
         output digital;
+        output controller;
 }
 
 network Stage12Network
@@ -46,4 +48,5 @@ network Stage12Network
         bus.bitTap --> observer.observe;
         fixture.sample --> bus.sampleFaultIn;
         fixture.digital --> bus.digitalIn++;
+        fixture.controller --> bus.controllerIn;
 }

@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import cantools
 from bridge_manager import message_producers
+from can_cosim import FrameRelease
 from can_vehicle_signals import CONTROL_IDS, CONTROL_SIGNALS
 from phase1_bridge import Phase1Bridge
 from check_can_cosim import protocol_outcomes, simulator
@@ -65,7 +66,7 @@ class World:
         )
 
 
-def run(output, omnet, delta_ns, horizon_ns):
+def run(output, omnet, delta_ns, horizon_ns, extra_frames=()):
     bridge = Phase1Bridge.__new__(Phase1Bridge)
     bridge.db = cantools.database.load_file(str(ROOT / "data/carla_multi_ecu.dbc"))
     bridge.message_producers = message_producers(
@@ -79,6 +80,15 @@ def run(output, omnet, delta_ns, horizon_ns):
     bridge.delta_t = delta_ns / 1e9
     bridge.setup_timing()
     bridge._apply_surviving_controls(0)
+    normal_releases = bridge.frame_releases
+    pending = list(extra_frames)
+
+    def frame_releases(now, target):
+        due = [frame for frame in pending if frame.time_ns <= target]
+        pending[:] = [frame for frame in pending if frame.time_ns > target]
+        return normal_releases(now, target) + due
+
+    bridge.frame_releases = frame_releases
     with simulator(output, omnet) as request, (output / "vehicle.jsonl").open("w") as log:
         bridge.sync = request
         with redirect_stdout(log):
@@ -95,9 +105,29 @@ def run(output, omnet, delta_ns, horizon_ns):
     assert all(value is not None for value in bridge._last_control_ns.values())
     events = [json.loads(line) for line in (output / "events.jsonl").read_text().splitlines()]
     delivered = {row["can_id"] for row in events if row["event"] == "rx_accept"}
-    assert delivered == {
-        message.frame_id for message in bridge.db.messages
-    }, "not all DBC producers reached the bus"
+    assert delivered == {message.frame_id for message in bridge.db.messages} | {
+        frame.can_id for frame in extra_frames
+    }, "not all submitted message IDs reached the bus"
+    if extra_frames:
+        records = [json.loads(line) for line in (output / "vehicle.jsonl").read_text().splitlines()]
+        rejected = {
+            r["frame_uid"]: r["reason"] for r in records if r["type"] == "application_reject"
+        }
+        assert rejected == {
+            "unknown-id": "unknown_can_id",
+            "short-control": "payload_length_mismatch",
+        }
+        accepted_controls = [
+            r
+            for r in events
+            if r["event"] == "rx_accept"
+            and r["ecu"] == "ActuatorGateway"
+            and r["can_id"] == 0x600
+            and r["dlc"] == 4
+        ]
+        assert bridge._last_control_ns[0x600] == max(
+            r["time_ns"] for r in accepted_controls
+        ), "application-rejected control refreshed freshness"
     return len(events)
 
 
@@ -112,8 +142,18 @@ def main():
     assert protocol_outcomes(output / "20ms/events.jsonl") == protocol_outcomes(
         output / "7ms/events.jsonl"
     ), "constant source snapshots changed network outcomes across CARLA tick sizes"
+    run(
+        output / "unexpected-frames",
+        omnet,
+        20_000_000,
+        60_000_000,
+        [
+            FrameRelease(10_000, "Powertrain_ECU", 0x123, b"\x55", "unknown-id"),
+            FrameRelease(20_000, "Powertrain_ECU", 0x600, b"\xff", "short-control"),
+        ],
+    )
     print(
-        f"PASS all DBC producers, production Python/native transport, exact timing and causal controls: {output}"
+        f"PASS all DBC producers, application rejection, production transport, exact timing and causal controls: {output}"
     )
 
 

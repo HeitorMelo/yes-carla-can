@@ -2,12 +2,18 @@
 """CARLA coordinator for the phase 1 bit-event CAN engine."""
 
 import json
+import math
 
 import zmq
+from cantools.database.errors import DecodeError
 
 from bridge_manager import CarlaCanLockstepBridge, parse_args
 from can_vehicle_signals import CONTROL_SIGNALS, TELEMETRY_MESSAGES
 from can_cosim import NANOSECONDS, ReleaseSchedule, nanoseconds, step_request, step_response
+
+
+class ApplicationFrameError(ValueError):
+    """A CAN-accepted frame that this application's DBC contract rejects."""
 
 
 class Phase1Bridge(CarlaCanLockstepBridge):
@@ -30,9 +36,72 @@ class Phase1Bridge(CarlaCanLockstepBridge):
         self.carla_origin = snapshot.timestamp.elapsed_seconds
         self.carla_frame = snapshot.frame
 
+    def decode_delivery(self, delivery):
+        try:
+            message = self.db.get_message_by_frame_id(delivery.can_id)
+        except KeyError:
+            raise ApplicationFrameError("unknown_can_id") from None
+
+        if len(delivery.payload) != message.length:
+            raise ApplicationFrameError("payload_length_mismatch")
+        try:
+            decoded = message.decode(delivery.payload, decode_choices=False)
+        except (DecodeError, ValueError):
+            raise ApplicationFrameError("payload_decode_error") from None
+
+        for signal in message.signals:
+            value = decoded.get(signal.name)
+            if value is None:  # A multiplexed signal may be inactive.
+                continue
+            if not math.isfinite(value):
+                raise ApplicationFrameError("nonfinite_signal")
+            if (signal.minimum is not None and value < signal.minimum) or (
+                signal.maximum is not None and value > signal.maximum
+            ):
+                raise ApplicationFrameError("signal_out_of_range")
+        return message, decoded
+
     def receive_delivery(self, delivery, harvested_ns):
-        message = self.db.get_message_by_frame_id(delivery.can_id)
-        decoded = message.decode(delivery.payload)
+        try:
+            message, decoded = self.decode_delivery(delivery)
+            binding = CONTROL_SIGNALS.get(message.name)
+            value = None
+            if binding:
+                if delivery.can_id != binding.can_id:
+                    raise ApplicationFrameError("control_mapping_mismatch")
+                try:
+                    value = binding.decode(decoded[f"{message.name}_signal"])
+                except (KeyError, TypeError, ValueError):
+                    raise ApplicationFrameError("invalid_control_signal") from None
+                if binding.attribute in ("reverse", "hand_brake", "manual_gear_shift"):
+                    if value not in (0, 1):
+                        raise ApplicationFrameError("invalid_control_signal")
+                    value = bool(value)
+                elif binding.attribute in ("throttle", "brake", "steer"):
+                    lower = -1 if binding.attribute == "steer" else 0
+                    if not lower <= value <= 1:
+                        raise ApplicationFrameError("invalid_control_signal")
+        except ApplicationFrameError as error:
+            print(
+                json.dumps(
+                    {
+                        "type": "application_reject",
+                        "reason": str(error),
+                        "can_id": delivery.can_id,
+                        "payload_hex": delivery.payload.hex(),
+                        "accepted_ns": delivery.accepted_ns,
+                        "released_ns": delivery.released_ns,
+                        "harvested_ns": harvested_ns,
+                        "frame_uid": delivery.uid,
+                        "attempt": delivery.attempt,
+                        "source": delivery.source,
+                        "receiver": delivery.receiver,
+                    }
+                ),
+                flush=True,
+            )
+            return False
+
         accepted = delivery.accepted_ns / NANOSECONDS
         if message.name in TELEMETRY_MESSAGES:
             print(
@@ -52,11 +121,11 @@ class Phase1Bridge(CarlaCanLockstepBridge):
                 ),
                 flush=True,
             )
-        binding = CONTROL_SIGNALS.get(message.name)
         if binding:
-            self.controls[binding.attribute] = binding.decode(decoded[f"{message.name}_signal"])
-        if delivery.can_id in self._last_control_ns:
+            self.controls[binding.attribute] = value
+        if binding and delivery.can_id in self._last_control_ns:
             self._last_control_ns[delivery.can_id] = delivery.accepted_ns
+        return True
 
     def frame_releases(self, now_ns, target_ns):
         return self.releases.through(

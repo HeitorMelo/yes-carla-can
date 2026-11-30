@@ -2,8 +2,9 @@
 
 ## Status and boundary
 
-The Stage 1–2 baseline was frozen on 2026-11-28. The 2026-11-29 review step 4
-extends that baseline with recovery transitions and independent completion.
+The Stage 1–2 baseline was frozen on 2026-11-28. The 2026-11-29 review steps
+extend it with recovery transitions, independent completion, bounded digital
+inputs, continuous observation and precise vehicle integration.
 This document describes the current implementation. Verify it with
 `python3 tools/check_can_stages12.py`; the command keeps its original name.
 The [joint plan](stages-1-2-node-bus-plan.md) records historical closure, and the
@@ -43,7 +44,7 @@ offset, not propagation. At initial idle admission the coordinator
 collects releases for 1 ns. After a completed frame or recovery, admission runs
 on the free boundary with priority `SHRT_MAX-1`, after same-time application
 releases and deliveries. Application release priorities must be lower. The
-existing bridge barrier uses `SHRT_MAX`; full stepped execution remains Stage 6.
+bridge barrier uses `SHRT_MAX`; STEP2 implements the Stage 6 timing contract.
 A request released exactly on a free boundary participates on that boundary.
 An eligibility wake-up must not hold new traffic until another ECU's suspension
 ends. While receivers recover on an otherwise idle bus, sample recessive idle
@@ -65,9 +66,17 @@ bits until their recovery completes or eligible traffic starts.
   without a pending sample, on bus-off nodes, for unknown nodes or with a
   duplicate pending override fail explicitly. Frame, tail and recovery observations use the same
   override boundary. This is a digital observation fault, with no electrical claim.
-- The existing whole-bit bus drive input affects the next normal bit interval.
-  It remains separate from local observation faults. Idle and error-recovery
-  interventions are rejected; arbitrary pulse timing is outside this profile.
+- `digitalIn[]`: finite independent dominant-drive or recessive-release intervals
+  with whole-bit duration, usable during frames, recovery and idle. Inputs must
+  align to an active bit boundary; paused-clock inputs establish a boundary.
+  Bounds and expiration are defined in [the input contract](digital-inputs-and-timing.md#whole-bit-digital-input).
+- The legacy compatibility drive gate remains limited to the next normal frame
+  bit. Its restrictions do not apply to `digitalIn[]`. Arbitrary sub-bit pulses
+  remain outside the profile.
+
+These are native inputs. The current live topology connects only frame requests
+and accepted gateway deliveries; STEP2 does not transport digital drives, local
+overrides or controller-state queries.
 
 ## Node transitions
 
@@ -94,7 +103,7 @@ recovery. Output gates select application deliveries, not physical participants.
 | Delimiter, after first recessive | A middle dominant bit reports a form error and restarts signaling. A dominant eighth delimiter bit starts overload without an initial counter increase. |
 | Intermission | Dominant in bits 1–2 starts overload; dominant in bit 3 is a new receive SOF. Three recessive bits complete recovery. |
 | Recovery complete | Reset only this node's decoder and become idle after intermission. A passive former transmitter waits eight additional bits before retry; reception remains eligible. |
-| Bus-off | No transmission, ACK, flag drive or automatic recovery. Remove pending frames and reject new requests with trace reasons. |
+| Bus-off | No transmission, ACK, flag drive or automatic recovery. Remove pending frames and reject new requests. Optional explicit manual reinitialization is admitted only on a quiescent bus. |
 
 Error flags use the state immediately before the detecting error's counter
 update, except a transition to bus-off suppresses participation immediately.
@@ -107,8 +116,15 @@ dominant sample is subsequently observed during its passive flag, add TEC +8
 once and record that context. Receivers can accept while that transmitter
 recovers and retries. Missing ACK by itself does not cause bus-off.
 
-The logical queue policy is bounded admission with drop-newest when full,
-per-ECU FIFO heads in arbitration, and failed attempts ahead of their ECU's
+The default retry policy automatically retains failed requests. Per-node
+`one_shot` instead drops a request after an error or arbitration loss while
+preserving normal confinement, reception and recovery. Per-node `no_ack`
+suppresses ACK without disabling reception/error signaling. The global ACK
+switch remains authoritative. Configuration and explicit reset semantics are
+in the [policy contract](controller-policies-and-application-boundary.md).
+
+The logical queue policy is globally bounded admission with drop-newest when
+full, per-ECU FIFO heads in arbitration, and failed attempts ahead of their ECU's
 later frames. A retry reservation counts once, even while its failed attempt
 still provides trace provenance. The bus can serve other eligible ECUs during
 a passive transmitter's suspension; that transmitter can receive their frames.
@@ -146,13 +162,16 @@ only once for that flag.
 The shared adapter admits FIFO heads at a new scheduled SOF. Local receivers
 recognize SOF in intermission bit 3; joining a pending transmitter midway into
 another source's SOF is outside the present admission API. Automatic bus-off
-recovery remains disabled. CAN FD, remote/extended frames, analog waveforms,
+recovery remains disabled. Optional manual reinitialization does not model its
+timed recovery qualification. CAN FD, remote/extended frames, analog waveforms,
 independent clocks and sub-bit pulses remain outside this profile.
 
 Whole-bit inputs, continuous observation and exact bridge timing are implemented
 as documented in [Digital inputs and timing](digital-inputs-and-timing.md).
-The supplied live CARLA run passes a 500-tick timing smoke check; dynamic
-response, fallback transitions and performance remain unverified. The
+Two supplied 800-tick live CARLA runs validate default-workload delivery,
+freshness expiry/resumption and motion, with measured RTF above 1.0. Braking
+causality and sustained/high-utilization performance remain unverified; see
+[the evidence record](digital-inputs-and-timing.md#supplied-complete-live-runs--reviewed-2026-11-29). The
 batch codec remains an offline helper and does not gate local outcomes.
 
 ## Reserved field and local ACK interpretation

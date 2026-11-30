@@ -54,7 +54,12 @@ def test_extra_or_missing_world_tick_is_rejected(coordinator):
 def test_control_freshness_uses_acceptance_not_harvest(coordinator):
     from can_cosim import Delivery
 
-    message = SimpleNamespace(name="BRAKE", decode=lambda _: {"BRAKE_signal": 255})
+    message = SimpleNamespace(
+        name="BRAKE",
+        length=1,
+        signals=[],
+        decode=lambda _, **kwargs: {"BRAKE_signal": 255},
+    )
     coordinator.db = SimpleNamespace(get_message_by_frame_id=lambda _: message)
     coordinator.controls = {}
     coordinator._last_control_ns = {0x601: None}

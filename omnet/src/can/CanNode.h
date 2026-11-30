@@ -2,6 +2,7 @@
 
 #include "CanController.h"
 #include "CanErrorRecovery.h"
+#include "ControllerPolicy.h"
 
 namespace canlab {
 
@@ -63,6 +64,10 @@ public:
 
     CanController& controller() { return controller_; }
     const CanController& controller() const { return controller_; }
+    const ControllerPolicy& policy() const { return policy_; }
+    void setPolicy(ControllerPolicy policy) { policy_ = policy; }
+    // Caller admits manual reinitialization only on a quiescent bus.
+    bool resetBusOff();
 
     NodeActivity activity() const { return activity_; }
     bool transmitting() const { return activity_ == NodeActivity::Transmitting; }
@@ -101,6 +106,7 @@ public:
     NodeRecoveryObservation commitRecovery(const NodeObservation& sample);
 
 private:
+    ControllerPolicy policy_;
     CanController controller_;
     CanReceiver receiver_;
     CanErrorRecovery recovery_;

@@ -121,14 +121,6 @@ class LiveCheck(Phase1Bridge):
         self.require(delivery.uid not in self.received, f"duplicate delivery {delivery.uid}")
         self.require(delivery.receiver == "ActuatorGateway", "unexpected delivery endpoint")
         self.received.add(delivery.uid)
-        message = self.db.get_message_by_frame_id(delivery.can_id)
-        self.message_counts[message.name] = self.message_counts.get(message.name, 0) + 1
-        binding = CONTROL_SIGNALS.get(message.name)
-        if binding:
-            decoded = message.decode(delivery.payload)
-            self.latest_values[binding.attribute] = binding.decode(
-                decoded[f"{message.name}_signal"]
-            )
         emit(
             {
                 "type": "delivery",
@@ -137,7 +129,20 @@ class LiveCheck(Phase1Bridge):
                 "payload": delivery.payload.hex(),
             }
         )
-        super().receive_delivery(delivery, harvested_ns)
+        accepted = super().receive_delivery(delivery, harvested_ns)
+        self.require(accepted, f"application rejected delivery {delivery.uid}")
+        if not accepted:
+            return False
+
+        message = self.db.get_message_by_frame_id(delivery.can_id)
+        self.message_counts[message.name] = self.message_counts.get(message.name, 0) + 1
+        binding = CONTROL_SIGNALS.get(message.name)
+        if binding:
+            decoded = message.decode(delivery.payload, decode_choices=False)
+            self.latest_values[binding.attribute] = binding.decode(
+                decoded[f"{message.name}_signal"]
+            )
+        return True
 
     def step(self, now_ns, target_ns):
         started = time.perf_counter()

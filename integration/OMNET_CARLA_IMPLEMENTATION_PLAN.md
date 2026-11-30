@@ -1,321 +1,173 @@
-# End-to-end plan: CAN simulation and passive timing analysis in OMNeT++ and CARLA
+# CAN simulation and CARLA integration: implementation plan and status
 
-## Outcome and delivery boundary
+## Status — reconciled 2026-11-29
 
-Deliver this work in exactly two implementation phases. The plan does not implement or execute a CAN attack. Any attack implementation is explicitly outside this plan and must not be added as a deliverable, test requirement, or simulation profile.
+This is the current status index for the custom bit-event backend. It replaces
+superseded prototype protocol, timing and file-layout proposals in the initial
+plan. The original delivery split remains:
 
-1. **OMNeT++ only:** build, run, and validate a standalone multi-ECU CAN network and a passive wire-timing observer. It must run headlessly without CARLA, ZeroMQ, SocketCAN, or an external process feeding traffic. The phase ends with reproducible baseline traffic, validated bit-position/timing observations, and defensive monitoring checks.
-2. **CARLA integration:** connect that validated network to timestamped CARLA/controller inputs and demonstrate correct command delivery, freshness handling, and defensive monitoring in a repeatable driving scenario.
+1. **Standalone network:** a synthetic multi-ECU CAN network and a passive
+   observer, runnable without a CARLA server or external traffic producer.
+2. **CARLA integration:** the same CAN engine connected to timestamped vehicle
+   inputs and accepted command deliveries through a causal lockstep coordinator.
 
-### Experiment scope and safety boundary
+The selected standalone profile and precise integration are implemented.
+Native checks and two supplied live CARLA runs establish the bounded results
+below. This does not complete every broader experiment, lifecycle requirement,
+configuration policy or physical behavior contemplated by the initial plan.
+This plan describes simulation capabilities and validation, not active scenario
+implementations. Keep the observer read-only.
 
-Both phases are offline software simulations. Phase 1 uses synthetic ECUs and the OMNeT++ event model; phase 2 couples the validated network to CARLA's simulated vehicle. Neither phase connects to a physical vehicle, physical CAN interface, external network, or third-party system. Treat any vehicle response as a simulator result only. The observer is read-only: it estimates timing and bit positions from resolved bus samples or recorded traces, and has no interface for transmitting, modifying, or scheduling bits. Focus evaluation on protocol behavior, detection, resilience to benign missing or stale inputs, and stated model limitations. Any later attack implementation is outside the scope of this plan.
+### Where to read the current truth
 
-This is the bit-level implementation plan. The current bridge is a prototype and does not yet implement every contract described below.
-
-## Starting point in this repository
-
-| Existing component | Reuse or adjustment |
+| Document | Responsibility |
 |---|---|
-| `data/carla.dbc` | Preserve the existing IDs, payload layouts, signal names, and cycle times. Introduce ECU ownership through a separate experiment DBC and a validated runtime manifest. |
-| `can_network/dbc.py` | Reuse DBC validation and encoding contracts. Extract the reusable codec from CARLA and transport imports. |
-| `can_network/network.py` | Contains useful control conversions, but currently combines SocketCAN transport, decoding, and retained actuator state. Separate those concerns for phase 2. |
-| `vehicle_controls_module.py` | Currently sends periodic traffic using wall-clock time. Add a simulation-time controller path for experiments. |
-| `CARLA_client_module.py`, `gui/world.py`, `gui/keyboard_control.py` | Currently contain world ticks, actor lifecycle, and direct control paths. The experiment runner must own ticking and actuation. |
-| `sensors/` | Reuse sensor encoding after normalizing units and collecting callbacks by CARLA frame number. |
-| `1_up_environment.sh` | Launches CARLA and a bidirectional `vcan0`/`vcan1` gateway. Add a separate experiment launcher so that traffic cannot bypass OMNeT++. |
+| [Whole-bit contract](../omnet/docs/whole-bit-can-contract.md) | Implemented protocol rules, event order, inputs and explicit limits. |
+| [Capability roadmap](../omnet/docs/bit-level-simulation-requirements.md) | Six capability stages and their acceptance boundary. These are not six delivery phases. |
+| [Digital boundary and timing](../omnet/docs/digital-inputs-and-timing.md) | Five-point implementation audit, STEP2 grammar and current validation evidence. |
+| [Live runner](../omnet/docs/live-carla-check.md) | Reproduction commands, functional checks and RTF measurement scope. |
+| [Stage 1–2 record](../omnet/docs/stages-1-2-node-bus-plan.md) | Historical closure of the original node/bus milestone, followed by current status. |
+| [General model review](../omnet/docs/general-can-model-review.md) | Review steps 1–5 plus timing, implementation history and architectural limits. |
+| [Historical Phase 1 results](../omnet/docs/phase1-progress.md) | Earlier source-branch evidence; not the current feature matrix. |
 
-The custom OMNeT++ project is under `omnet/`. The existing `vcan` path transports complete frames; it cannot establish bit-level arbitration, CRC/ACK behavior, or controller error confinement.
+## Selected model
 
-**Current prototype status:** The CARLA bridge runs the bit-event engine, but periodic releases are rounded to coordinator windows and delivery times are reported at window boundaries. The protocol and exact timing described below remain planned work. The branch excludes test code and fixtures.
+Use one ideal shared bus, Classical CAN standard 11-bit data frames, DLC 0–8,
+and 500 kbit/s by default. Controllers own their transmit progress, receiver,
+TEC/REC and error recovery. One shared drive/resolve/sample/commit loop serves
+normal traffic, recovery and sampled idle. Quiescent idle is explicitly logged
+as spans. The receiver accepts at EOF bit 6; the transmitter finishes at bit 7.
 
-## Corrected assumptions and design decisions
+Implemented recovery includes active/passive signaling, delimiter restarts,
+extended dominance, overload, intermission and passive transmit suspension.
+Automatic retransmission and ACK participation are configurable per controller.
+Bus-off reset defaults to disabled; optional manual reinitialization waits for
+a quiescent bus. Automatic timed bus-off recovery remains outside this profile.
+The supported sequences and exceptions are in the contract. Do not infer full
+ISO 11898 conformance from this functional subset.
 
-### CAN model and passive observation fidelity
+Sub-bit pulses, independent sample clocks, variable bit widths, electrical
+transceivers, voltage, propagation, CAN FD, remote and extended frames are
+outside the selected profile. Timing and electrical extensions are optional
+and not planned here.
 
-- Start with **Classical CAN, standard 11-bit data frames, DLC 0–8, one ideal shared bus, 500 kbit/s**. A nominal bit occupies 2 microseconds. Exclude CAN FD, extended identifiers, analog voltage behavior, oscillator drift, and propagation-dependent sampling from the first implementation. Document unsupported remote/overload-frame cases and reject unsupported inputs rather than silently approximating them.
-- DBC ownership describes application producers and consumers. It does not instantiate OMNeT++ modules, implement arbitration, authenticate a sender, or govern ACK generation. `Vector__XXX` represents an unspecified receiver; it does not create a physical broadcast or ACK policy. Configure actual controllers and their receive/ACK behavior separately.
-- Different identifiers compete through arbitration. A node that transmits recessive and reads dominant in the arbitration field loses arbitration without a transmit error. After arbitration, an unexpected bus value can be a bit error, subject to protocol exceptions.
-- Treat bus-off as a **controller state**. Losing the Chassis controller removes all its transmissions and bus participation, not just message `0x601`. A receiver losing fresh brake commands is a separate application failure policy.
-- Implement error-active, error-passive, and bus-off behavior from a documented rule table. Error-passive begins when TEC or REC exceeds 127; bus-off occurs when TEC exceeds 255. Include successful-traffic adjustments, relevant exception rules, retransmission, and error-passive transmit suspension. Do not promise that every experiment takes exactly 32 errors. [Microchip fault-confinement reference](https://onlinedocs.microchip.com/oxy/GUID-4D282FC5-82FC-4934-8BAD-D4A5D8422E6C-en-US-7/GUID-7D190839-A6DB-403E-9C9A-71C7F894A376.html).
-- Keep the timing observer passive. It may report the observed bit interval and decoded field/index when supported by the wire samples, but it must not select a target for intervention, drive the bus, or expose an injection hook. Validate it against codec-generated golden traces and independent recorded fixtures.
-- Controller error confinement remains part of protocol simulation and unit validation. Exercise counter/state transitions using documented rule tables and prerecorded event fixtures; do not add a bus participant that deliberately creates errors or a scenario whose success criterion is forcing a controller bus-off.
-
-### Selected backend
-
-Use the custom bit-event CAN model in `omnet/src`. Its supported subset and limitations are documented in `omnet/docs/phase1-progress.md`.
-
-
-Phase 1 uses OMNeT++ simulation time exclusively. Phase 2 uses a 20 ms CARLA macro step, while OMNeT++ continues processing individual CAN bits and events inside each macro step. Application periods come from the DBC; periods shorter than or not divisible by 20 ms remain exact OMNeT++ release events.
-
-Use integer nanoseconds in manifests, traces, and the bridge protocol. OMNeT++ has fixed-point simulation time and explicit ordering for simultaneous events; define event priorities instead of relying on module insertion order. [OMNeT++ simulation manual](https://doc.omnetpp.org/omnetpp/manual/index.html).
-
-Use **one sequenced ZeroMQ request/reply transaction for authoritative step inputs and outputs**. PUB/SUB can optionally stream a UI view, but cannot carry required experiment data because subscribers can miss messages. [ZeroMQ PUB/SUB behavior](https://zguide.zeromq.org/docs/chapter5/).
-
-## Shared architecture and application contract
+## Current architecture and configuration
 
 ```text
-Phase 1
-  Synthetic ECU applications + scripted driver/actuator sink
-                         |
-                  controller TX queues
-                         |
-            CAN controllers <-> resolved bit bus
-                         |
-      passive timing observations + state/counter traces
+Standalone: synthetic ECU releases -> per-ECU FIFO heads -> CanNode objects
+Live: CARLA snapshot/commands -> Python release schedule -> STEP2 -> same nodes
 
-Phase 2
-  CARLA state/sensors -> coordinator + controller policy
-                         | sequenced STEP request
-                  OMNeT++ bridge scheduler
-                         |
-             same ECU applications/controllers/bus/observer
-                         | STEP_RESULT with complete payloads
-  CARLA actuation <- timestamped receive events + freshness policy
+Node drives + connected digital inputs -> shared resolver -> local samples
+   -> independent recovery / TX outcomes / accepted RX
+   -> passive observations and traces
+   -> actuator delivery -> Python freshness -> CARLA boundary application
 ```
 
-Use four initial transmitting ECU applications:
+- Powertrain, Chassis, ADAS and Body are application roles; ActuatorGateway is
+  a fifth controller and the live receive endpoint. These are project roles,
+  not a reconstruction of a vehicle's hardware.
+- DBC ownership identifies producers; it is not authenticated wire identity.
+  Raw or ambiguous receive sources retain unknown simulator provenance.
+- `data/carla_multi_ecu.dbc` and the exported manifest supply validated message
+  ownership, layout and periods to Python. Native standalone traffic remains
+  configured in NED. C++ does not load the manifest as a runtime configuration.
+- The bus enforces one global bounded queue with per-ECU FIFO ordering. Manifest
+  per-node capacities and ACK settings are not loaded as runtime policy. Native
+  `controllerPolicies` now configures retry, ACK participation and manual reset
+  independently; a global ACK-disable switch still takes precedence. Per-node
+  queue capacities remain unimplemented.
+- Seven control signals affect CARLA. Four telemetry message types derive from
+  actor state. Other message types use default values; transported messages do
+  not imply event-driven sensors, doors, lights or autopilot are implemented.
+- Native `digitalIn` and `sampleFaultIn` exist. The live topology does not connect
+  producers to them, and STEP2 has no commands for them. Native controller
+  traces are optional files, not a Python controller-state response API.
 
-| ECU | DBC messages | Initial scheduling |
-|---|---|---|
-| `Powertrain_ECU` | THROTTLE `0x600`, REVERSE `0x603`, MANUAL_TRANSMISSION `0x606`, GEAR `0x607` | Preserve 100/200/500/200 ms periods. |
-| `Chassis_ECU` | BRAKE `0x601`, STEER `0x602`, HAND_BRAKE `0x604` | Preserve 100/100/200 ms periods. |
-| `ADAS_ECU` | AUTOPILOT `0x605`, GNSS `0x60E`, COLLISION `0x60F`, LANE_INVASION `0x610`, IMU_ACCEL `0x611`, IMU_GYRO `0x612`, IMU_COMPASS `0x613`, RADAR_TARGET `0x614` | Periodic messages use DBC periods; collision, lane, and radar releases are explicit events. AUTOPILOT remains an application mode command, not direct CARLA autopilot authority. |
-| `Body_ECU` | DOORS `0x60C`, GENERAL_LIGHTS `0x60D` | On-change events; optional explicit heartbeat only if declared as an experiment override. |
+## Implemented integration contract
 
-Add a fifth **ActuatorGateway** receive endpoint to make delivery semantics explicit. It has a real controller that can ACK correctly received traffic and an application that reconstructs delivered commands. It is the future CARLA actuation boundary. Additional receivers are permitted; their acceptance filters do not redefine DBC metadata as physical routing. Duplicate physical receptions are legitimate and are identified by receiver, not counted as duplicate transmissions.
-
-Create `data/carla_multi_ecu.dbc` from the existing DBC with the ownership changes in the second attachment. Preserve the original DBC for the existing application. Add `integration/omnet/ecu_manifest.json` with explicit controller instances, consumers, queue sizes, phases, receiver filters, and timeout policies. Generate its message layout/period section from the experiment DBC and validate it against a checked-in hash. C++ can read the exported manifest without requiring a DBC parser at runtime. Do not reuse the C simulator's ownership registry for this distinct ID space.
-
-## Phase 1 — standalone OMNeT++ network and passive timing observer
-
-### P1.1 — toolchain and backend
-
-The custom bit-event CAN backend has been selected. Build it with OMNeT++ 6.0.2 and document its supported behaviors and limitations. The co-simulation build also requires ZeroMQ.
-
-### P1.2 — define configuration, traffic, and results before the model grows
-
-1. Add the multi-ECU DBC, generator/validator, and runtime manifest. Define one producer per normal message, payload vectors, release phase, queue bounds, arbitration policy within each controller, and explicit event releases for zero-cycle messages.
-2. Implement synthetic applications in OMNeT++: scripted controls, periodic telemetry, event-driven body/sensor messages, and a receive-side actuator sink. Use simulation-time timers and absolute next-release timestamps, never wall-clock polling.
-3. Distinguish application release, TX queue admission, each wire attempt, valid bus completion, receiver acceptance, and actuator update. A retry keeps the application frame identity but receives a new attempt number.
-4. Define a common event record: run/seed, integer time, ECU, frame UID, attempt, CAN ID, DLC/payload, event/reason, bit field/index where relevant, TEC/REC before and after, controller state, and queue depth. Record sender metadata for analysis only; a CAN receiver does not gain authenticated sender identity from it.
-5. Emit a run manifest with configuration/DBC/build hashes and output hashes. Produce summary CSV/JSON even when detailed bit tracing is disabled.
-
-**Deliverables:** reusable traffic fixtures and output contract, with no CARLA process required.
-
-### P1.3 — implement or verify the shared bus and controller state machines
-
-Develop in the following order, using the selected backend:
-
-1. **Bit serialization:** SOF, arbitration/control fields, DLC/data, CRC sequence, applicable bit stuffing, CRC delimiter, ACK slot/delimiter, EOF, and intermission. Retain the original payload and mappings between logical fields and stuffed-wire positions. Use independent known vectors for CRC and stuffing checks.
-2. **Shared bus resolution:** at each modeled bit, collect all drivers before resolving dominant/recessive and sampling. Define drive, resolve, sample, and resulting state-transition ordering. A single global resolver can avoid order-dependent node updates. Model synchronized ideal sampling first; a channel delay and `bitLength` alone cannot implement this.
-3. **Arbitration:** simultaneous SOF releases compete bit by bit. A loser becomes a receiver and retains its queued frame for a later attempt. Same-ID transmitters remain active until another rule distinguishes them.
-4. **Receive and ACK:** valid receivers check the frame and drive ACK where appropriate. Report no receiver/no ACK correctly. Deliver payloads only after the modeled validity checks finish; do not publish a frame at SOF or acknowledge an application delivery prematurely.
-5. **Error detection and recovery:** represent protocol error rules needed by the supported model; active/passive flags, delimiters, retransmission, and error-passive suspension. Validate controller-state transitions with independent rule-table fixtures, not an active bus intervention scenario. Define explicit behavior for unsupported protocol cases.
-6. **Error confinement:** implement a reviewed table of counter changes and exceptions, state transitions, and successful-traffic adjustments. Include arbitration loss and ACK-slot exceptions so legitimate bus behavior is not misclassified as a bit error. Compare it with a separate reference table in tests.
-7. **Bus-off:** stop the affected controller from transmitting, ACKing, or emitting error flags. Make application enqueue requests after bus-off observable as rejected or held according to a declared queue policy. Disable automatic recovery for the primary experiment. If recovery is later implemented, model its required idle observations and controller reinitialization as a separate profile.
-
-Keep the protocol engine in C++ units that can be tested without CARLA. NED modules expose configuration, connections, and statistics. Do not claim full ISO conformance: publish the supported subset, exercised rules, and remaining limitations.
-
-**Deliverables:** a deterministic bus/controller implementation, supported-feature matrix, reference traces, and bounded resource usage under overload.
-
-### P1.4 — implement a read-only wire-timing observer
-
-1. Consume resolved bus samples or completed trace records without changing bus state. Estimate bit intervals and, when the sample stream supports it, map observed positions to decoded frame fields and logical bit indices.
-2. Validate timing and position estimates against codec-generated golden traces covering stuffing boundaries, DLC values, and arbitration outcomes. Keep expected metadata in the test harness; the observer itself must derive results from its input samples.
-3. Record uncertainty or unsupported cases explicitly. Do not add target selection, dominant/recessive drive controls, intervention schedules, or retry-following logic.
-4. Add `Baseline`, `ConcurrentTraffic`, `PassiveErrorFixture`, and `MissingInputControl` profiles. Fault-state fixtures are prerecorded/controller-level validation data and do not inject bus bits.
-
-**Deliverables:** a passive timing/field observer, reference traces, and regression checks that prove observation does not alter transmitted bits, deliveries, or controller state.
-
-### P1.5 — verification, experiment runner, and phase exit
-
-| Check | Required evidence |
+| Area | Actual implementation |
 |---|---|
-| Frame correctness | Golden payload/CRC/stuffing traces, boundary DLC values, malformed-input rejection, and correct ACK behavior. |
-| Arbitration | Simultaneous `0x600`/`0x601`: `0x600` wins, loser retries, no arbitration-loss TEC penalty. Swap release/module initialization order and preserve the result. |
-| Queueing/load | Multiple messages from one ECU, busy-bus releases, bounded queues, deterministic overflow policy, and no fabricated successful deliveries. |
-| Timing observer | Estimated bit intervals and field/bit positions match golden traces, including stuffing boundaries; observer output has no effect on the bus. |
-| Confinement rules | Table-driven boundary/exception checks, successful TX/RX adjustments, transition through error-passive, suspension, and bus-off. |
-| Controller rules | Prerecorded rule-table fixtures verify error-counter boundaries and state transitions without an active bus intervention scenario. |
-| Observation-only control | Baseline wire samples, successful deliveries, and controller counters are identical with the observer enabled and disabled. |
-| Missing-input control | An explicitly absent or stale application input exercises receiver freshness policy without adding CAN error traffic. |
-| Repeatability | Identical seed/configuration produces identical ordered protocol events and summary values, excluding wall-clock performance fields. |
+| Transport | One authoritative ZeroMQ REQ/REP path. Text STEP2 requests and OK2/RX responses; legacy STEP retained. No JSON handshake, session IDs, reconnect protocol or structured ERROR response. |
+| Releases | Python owns the live integer-nanosecond DBC deadlines and sends exact release times. Standalone synthetic apps own their native timers. There is no duplicate live release producer. |
+| Nonperiodic messages | One startup release in the current Python scheduler; callback/on-change production remains separate work. |
+| Payload sampling | Values held from the CARLA snapshot/commands at the start of each window; no prediction of intra-window sensor values. |
+| Boundary convention | Requests allow releases in [current, target]. Same-time releases, admission and deliveries precede the target barrier. Scheduler state prevents resubmitting a boundary release. This supersedes the original half-open proposal. |
+| Delivery | Exact release/acceptance nanoseconds, receiver, source provenance, UID and attempt. In-flight frames survive steps; harvested deliveries are returned once. |
+| Vehicle causality | Advance the network, tick CARLA using the prior boundary's applied control, then apply newly accepted controls at the reached boundary. No sub-tick vehicle actuation. |
+| Freshness | Hold the last accepted value while fresh; after more than max(two DBC periods, one tick), use the mapped per-signal fallback. This supersedes the initial hold-last-only proposal. It is not a certified vehicle safety policy. |
+| Lifecycle | Native request waiting is inside the bridge's barrier handler. Python has socket timeouts and STOP/teardown. The live runner owns its native child and records failures; server-side peer-loss recovery remains absent. |
 
-Implement proposed entry points:
+## Completion and evidence
 
-```bash
-./scripts/build_omnet.sh
-./scripts/run_omnet.sh --config Baseline --seed 1 --output results/p1-baseline
-./scripts/run_omnet.sh --config ConcurrentTraffic --seed 1 --output results/p1-concurrent
-```
+| Area | Status and evidence |
+|---|---|
+| Capability stages 1–2 | Original contract/node ownership milestone complete; historical baseline had 23 scenarios. |
+| Stages 3–5 | Selected recovery, independent EOF completion, digital inputs and observation implemented. Expanded checker records 51 scenarios plus embedded core checks, including controller policies. Seeded threshold cases are not full escalation from zero counters. |
+| Stage 6 | Exact transport and causal integration implemented. Native standalone/coarse/fine comparisons and the production Python/native pipeline cover release/acceptance boundaries and all 17 DBC messages. |
+| Python checks | 110 passing Python tests after the application-boundary follow-up; native transport and deterministic pipeline checks also pass, including CAN-accepted unexpected-frame rejection. |
+| Live CARLA | Two supplied runs: CARLA client/server 0.9.15, Town10HD_Opt, Tesla Model 3, 800 ticks at 20 ms per run. All 17 messages delivered, freshness expiry/resumption and motion observed; native exit 0. |
+| Performance | 16 simulated seconds in 1.047 s without rendering (RTF 15.28) and 3.834 s with rendering (RTF 4.17), on the supplied host and default DBC workload. Maximum reported clock error 358 ns. |
 
-The commands build and run the standalone network. The runner must return nonzero for configuration errors, failed assertions, missing required outputs, or observer-validation failures. Benchmark short runs before choosing experiment durations; bit-level events at 500 kbit/s can be expensive. Enable detailed traces around selected observation windows, retain counters/delivery summaries throughout, and record achieved simulation speed.
+Live reports/logs were originally committed in `e04181b` (now `3ebebaf` after
+attribution correction). Their recorded base revision is `a432fe3` (now
+`12bbf1f`). The rendering run records the additional runner change by source
+hash. These live reports predate the application-boundary and policy follow-up;
+that follow-up is checked natively and with a deterministic world, not a new
+live server run. See the [evidence record](../omnet/docs/digital-inputs-and-timing.md#supplied-complete-live-runs--reviewed-2026-11-29)
+for file links and limitations. The earlier 500-tick log is historical smoke
+evidence and is superseded for current live coverage by the complete runs.
 
-**Phase 1 exit:** a fresh environment can execute headless network scenarios without CARLA/ZMQ/vcan, inspect passive timing results, and reproduce the same protocol trace with the observer on or off. Archive the supported-feature matrix and reference traces. Start phase 2 only after this gate passes.
+## Remaining work, separate from completed core stages
 
-## Phase 2 — deterministic CARLA integration
+These are follow-up items, not claims that the earlier milestones are unfinished.
+The application-boundary and selected policy follow-ups are now implemented;
+see the [policy and acceptance contract](../omnet/docs/controller-policies-and-application-boundary.md).
+The remaining rows retain their separate scope.
 
-### P2.1 — implement the transport and scheduler without CARLA first
+| Priority | Work | Acceptance boundary |
+|---|---|---|
+| Complete | Robust application receive handling | Unknown IDs, length/decode/range failures and invalid control mappings produce application rejection records without changing control freshness or terminating the batch. |
+| 2 | Generic input/replay and observation boundary | Connect bounded native inputs to the live topology and make required outcomes available without adding scenario-specific controller logic. |
+| 3 | Configuration alignment | Enforce or remove descriptive manifest queue/ACK/timeout policies; validate actual runtime settings. Keep per-ECU queue ordering distinct from per-ECU capacity. |
+| Complete for selected policies | Controller policies | Per-node retry/one-shot, ACK/no-ACK and disabled/manual reset are implemented. One-shot also drops arbitration losers. Manual reset is explicit reinitialization, not automatic timed bus-off recovery. |
+| 5 | Broader protocol evidence | Validate sustained/repeated inputs from initially healthy counters and distinguish shared-wire inputs from local observation fixtures. |
+| 6 | Stronger vehicle/performance evidence | Require meaningful speed before braking, record obstruction/collision context, and measure sustained/high-utilization RTF and repeated-run trajectory tolerances. Account for steering quantization. |
+| Separate scope | Event-driven applications and lifecycle features | Sensor callbacks, on-change body messages, configurable scenario/seed archives, peer-loss recovery and protocol handshakes are not supplied by transporting the current 17 messages. |
 
-Use an OMNeT++ bridge scheduler around simulation execution, with one ZeroMQ context and one authoritative REP endpoint bound by OMNeT++ on a configurable loopback address, initially port 5557. The Python coordinator connects using REQ. Keep socket handling out of individual ECU modules.
+The supplied vehicle was nearly stopped before its braking phase; its final
+speed check does not establish braking-induced deceleration. The approximately
+79 delivered frames/s also do not establish performance at bus saturation.
 
-Protocol v1 uses structured JSON and integer nanoseconds:
-
-- `HELLO`: protocol version, run/session ID, model/DBC/configuration hashes, bit rate, step size, and capabilities. Response is `READY` only after configuration compatibility passes.
-- `STEP`: run/session ID, monotonically increasing step ID, `start_ns`, `end_ns`, and a complete batch of application input changes/event releases. Each input identifies its logical ECU, effective time, message or signal values, and unique input UID.
-- `STEP_RESULT`: matching identifiers, committed horizon, ordered successful receiver deliveries with **full payloads**, relevant TX/failure events, controller state transitions, and summary counters. A `TX_COMPLETE` report alone is not a receiver delivery.
-- `STOP`/structured `ERROR`: deterministic completion or failure reason and last committed step.
-
-Define each simulation window as **`[start_ns, end_ns)`**. Inputs effective at its start are installed before events at that time execute. Use a reserved boundary event/scheduler mechanism to reach `end_ns` and pause before domain events stamped exactly at that boundary; those remain for the next step. Specify priorities so the horizon cannot close before earlier events finish, and so simultaneous releases are visible before bit resolution. Frames crossing a boundary retain their controller/bus state.
-
-The scheduler may wait for the next request while the simulation is explicitly paused at a boundary. Ordinary `handleMessage()` handlers must return without waiting for the peer. Do not poll a socket every 0.5 ms of simulated time to discover frames whose release timing matters at 2 microseconds.
-
-Use finite wall-clock transport timeouts, zero/bounded shutdown linger, message-size limits, and structured parse errors. A timeout pauses/fails the run; it never changes simulated CAN traffic. Cache the last committed response so a reconnect/retry with the same step ID and same request hash cannot execute the step twice. Reject conflicting duplicates, skipped steps, stale sessions, backward times, invalid ECU ownership, bad DLC, and timestamps outside the declared interval. Predeclare within-window input events; reject any that arrive after their window was committed.
-
-Validate with a synthetic Python coordinator before introducing CARLA. Replaying the same inputs in standalone and stepped execution must yield the same network trace, including frames and error flags crossing step boundaries. Exercise empty steps, multiple intra-step releases, exact-boundary events, malformed requests, reconnect, and timeout behavior.
-
-### P2.2 — separate codecs, application policy, and transport
-
-1. Extract transport-independent DBC encoding/decoding from `CAN_Network`. Preserve throttle/brake scaling and centered steering. Check unknown IDs before decoding; report malformed payloads without crashing the run.
-2. Keep the existing SocketCAN backend for the existing application. Add an OMNeT++ backend/coordinator path that queues logical ECU inputs and consumes committed receive events. Never expose outgoing raw commands directly on a bus that the CARLA actuator also reads.
-3. Keep periodic release ownership inside OMNeT++ in both phases. At a macro-step boundary, the coordinator updates each ECU application's latched signal values; its existing periodic timers encode/send at exact DBC release times. Zero-cycle sensor/body events are explicit timestamped releases. Do not generate the same periodic frame in Python and C++.
-4. Refactor the control policy so desired commands come from either a scripted driver, a route controller, or keyboard input sampled at a boundary. Commands pass through the ECU/bus/ActuatorGateway path before actuation. A route controller may compute desired commands; CARLA autopilot must not independently apply them to the vehicle.
-5. Normalize sensor units against the DBC before encoding. In particular, verify CARLA gyro/compass angular units against the degree-based fields, check radar conversion, handle saturation, and define a deterministic policy when multiple radar targets share one message ID. Record both source measurement time and CAN release time.
-6. Introduce a dedicated headless experiment runner rather than requiring Tk/pygame and the interactive GUI. The UI can later observe committed experiment state.
-
-### P2.3 — make the co-simulation causal and reproducible
-
-Use CARLA 0.9.15 initially, with a matching Python API, synchronous mode, and `fixed_delta_seconds = 0.02`. Configure valid physics substeps, one world-tick owner, fixed scenario/weather/spawn parameters, and seeds. If Traffic Manager is used for background traffic, configure its synchronous mode and seed. Restore saved settings on teardown. [CARLA synchrony and time-step documentation](https://carla.readthedocs.io/en/0.9.15/adv_synchrony_timestep/).
-
-For each macro step, execute this order:
-
-1. Start at `t_k` with the CARLA snapshot/sensor batch already available and the actuator control committed at that boundary from the preceding network window. Use explicit initial controls for the first interval. Compute desired commands and update logical ECU inputs using only information available at or before `t_k`.
-2. Submit the input batch in `STEP(k, t_k, t_k + dt)` and wait for the committed `STEP_RESULT`. Stage its delivered commands without applying them to the current physics interval.
-3. Call `world.tick()` once to advance CARLA from `t_k` to `t_k + dt` using the control already committed at `t_k`.
-4. At `t_k + dt`, commit the staged gateway deliveries and evaluate freshness using their exact network receive timestamps. Apply the resulting control for the **following** physics interval. Preserve the ordered delivery history even if only the final command state is held for that interval.
-5. Collect the resulting snapshot and scheduled sensor callbacks by CARLA frame ID; those measurements become inputs for the following network window. Event callbacks from this tick are not sent retroactively into a committed window.
-
-This is a causal partitioned coupling with controls committed at macro-step boundaries. A delivery inside `[t_k, t_k + dt)` first affects physics at `t_k + dt`; it cannot change the physics interval that contains its reception. This adds between approximately zero and one macro step of boundary delay after a delivery. Record desired-input time, network receive time, boundary commit time, and the CARLA frame/interval using the applied control separately. Keep exact network timestamps and compare 20 ms with a smaller step when evaluating sensitive consequences. Events stamped exactly at a horizon belong to the following network window under the defined half-open convention.
-
-Define required sensor streams and expected frames from their configured cadence. Wait only for expected scheduled samples; collision/lane events and empty radar detections must not be treated as mandatory callbacks every tick. Use bounded waits and deterministic missing-sample rules. Measure repeatability with trajectory tolerances; do not promise bit-identical CARLA physics across hardware.
-
-### P2.4 — define missing-command behavior before choosing the driving demo
-
-The current receiver retains prior control values. Preserve **sample-and-hold** as the first documented experiment policy; optionally add a watchdog policy with a declared timeout, for example three 100 ms brake periods. Never set brake to zero merely because the current 20 ms window contains no brake frame.
-
-Policies are application configuration, not CAN behavior:
-
-- `hold_last`: retain each channel's last valid value until an explicit declared limit, or indefinitely if the profile says so. A pending brake request can fail to arrive while the receiver holds the earlier zero-brake value.
-- `watchdog`: after a defined freshness deadline, enter an explicitly configured fallback control state. Evaluate a protective braking fallback as a mitigation comparison if desired.
-
-Do not read privileged OMNeT++ bus-off state to force CARLA brake failure. Use that state for the experiment log; actuation must follow delivered commands and the declared receiver policy. A diagnostic-based fallback requires its own modeled diagnostic delivery.
-
-Use an initial straight-road scenario with a fixed vehicle, spawn, target speed, weather, and scripted brake-request time. Keep all simulated CAN traffic on the normal ECU application path. Exercise healthy delivery and a benign missing/stale-command control to verify the declared receiver freshness policy and defensive fallback. Measure command age, applied controls, vehicle response, and minimum obstacle distance; do not create a bus intervention or an attack-caused vehicle response.
-
-### P2.5 — isolate the experiment path and package execution
-
-1. Add `scripts/run_cosim.sh` and `scripts/stop_cosim.sh`, or an equivalent supervisor, with tracked child PIDs, readiness probes, timeouts, and reliable cleanup. Do not use a fixed sleep as the only readiness check.
-2. Launch CARLA offscreen using the already updated flags. Offscreen rendering and no-rendering mode have different sensor consequences; choose the scenario's required sensor set explicitly.
-3. For authoritative experiments, run the new coordinator and OMNeT++ only. Do not launch the existing independent controller/client pair or the bidirectional CAN gateway through the default environment script.
-4. If candump/IDS visibility is needed, mirror only committed deliveries to a dedicated observation interface such as `vcan2`. Keep it one-way and tag mirrored frames. No observation gateway may feed raw requests back into actuation or OMNeT++. SocketCAN timing/error flags are not the source of truth for the bit model.
-5. Archive synchronized network events, CARLA frame/time, desired/delivered/applied controls, freshness/fallback events, pose/speed, collision metrics, seeds, tool revisions, and scenario hashes.
-
-Proposed user-facing commands:
-
-```bash
-./scripts/run_cosim.sh --scenario command_freshness --profile healthy --seed 1 --output results/p2-healthy
-./scripts/run_cosim.sh --scenario command_freshness --profile missing-input --seed 1 --output results/p2-missing-input
-python tools/analyze_cosim.py results/p2-healthy results/p2-missing-input
-```
-
-### P2.6 — integration verification and phase exit
-
-- Synthetic stepped execution matches standalone network execution for the same input trace, with exact bit/controller events.
-- Encode → simulated TX → valid gateway RX → decode preserves ID, DLC, and payload. Corrupted/failed attempts never masquerade as delivered controls.
-- Periodic values continue to be held between releases; zero-cycle events do not become continuous traffic. Busy-bus traffic and frames crossing 20 ms boundaries remain queued and timestamped correctly.
-- A causality regression changes a command in STEP `k`: the physics interval `t_k` to `t_{k+1}` still uses the prior committed command, and only `t_{k+1}` to `t_{k+2}` uses the new delivery. Assert that later sensor observations never enter an already committed network window.
-- Healthy input is delivered and applied under the specified controller policy; the missing-input control exercises the declared freshness/fallback behavior without generating CAN error traffic.
-- Startup failures, stale/duplicate step requests, missing sensors, peer shutdown, and CTRL-C produce bounded cleanup and a recorded failure reason.
-- Repeat healthy/missing-input pairs across a small fixed seed set, then compare 20 ms and a smaller supported macro step. Report protocol determinism separately from trajectory tolerance and coupling sensitivity.
-- Existing SocketCAN behavior still has a supported launch path. The three nested dependencies retain their original revisions and local contents.
-
-**Phase 2 exit:** a documented clean launch produces healthy and missing-input archives, plots observer timing and gateway command age beside vehicle response, and demonstrates the declared freshness/fallback behavior using only simulator inputs.
-
-## File layout to implement
+## Actual review paths and execution
 
 ```text
-omnet/
-  src/can/                  # Selected bus/controller backend and frame codec
-  src/apps/                 # Synthetic ECU apps, ActuatorGateway, passive observer
-  src/bridge/               # Phase-2 scheduler and protocol endpoint
-  ned/                      # ECU, bus, gateway, and experiment networks
-  simulations/              # Baseline, traffic, and missing-input configurations
-  tests/                    # Protocol vectors, rule tables, and trace regressions
-  docs/                     # Backend audit and fidelity/architecture decisions
-data/carla_multi_ecu.dbc
-integration/omnet/
-  ecu_manifest.json
-  protocol-v1.schema.json
-  scenarios/                # Network and paired driving experiment parameters
-can_network/codec.py         # Transport-independent conversions
-cosim/
-  protocol.py
-  coordinator.py
-  carla_runner.py
-  controllers.py
-  sensor_collector.py
-  actuator_policy.py
-scripts/build_omnet.sh
-scripts/run_omnet.sh
-scripts/run_cosim.sh
-scripts/stop_cosim.sh
-tools/export_omnet_manifest.py
-tools/analyze_can_experiment.py
-tools/analyze_cosim.py
+omnet/src/can/                 independent protocol core
+omnet/src/apps/               coordinator, apps, observer, CosimBridge
+omnet/ned/canlab/              standalone and live topologies
+omnet/simulations/             standalone profiles and cosim.ini
+can_cosim.py                  integer release schedule and transport validation
+can_vehicle_signals.py        control mappings and actor-state telemetry
+bridge_manager.py             CARLA/UI lifecycle and freshness policy
+phase1_bridge.py              production network/vehicle coordinator
+tests/omnet/stage12/           native fixture and reference checks
+tests/                        Python tests
+tools/check_can_stages12.py    standalone/core checks
+tools/check_can_cosim.py       native transport/equivalence checks
+tools/check_phase1_pipeline.py production pipeline with deterministic world
+tools/check_live_carla.py      supervised live check and RTF report
 ```
 
-Paths are proposed boundaries; adapt naming to the actual build layout. Keep generated results, build outputs, downloaded tools, and external library source out of normal source commits. Commit small reference traces and fixtures needed to review correctness.
+Use `scripts/build_omnet.sh` and `scripts/run_omnet.sh` for standalone profiles.
+The normal executable links ZeroMQ even for standalone runs; the standalone
+checker builds a variant without the ZeroMQ bridge. A standalone scenario needs
+no ZeroMQ peer or CARLA process.
 
-## Assignment for up to four implementation agents
+For manual live use, start CARLA, `scripts/run_phase1_cosim.sh`, then
+`phase1_bridge.py`. For the supervised live check, start CARLA only and follow
+[the live instructions](../omnet/docs/live-carla-check.md); the runner starts
+its native child itself. Keep the original SocketCAN launch path separate.
 
-One agent must own integration and the shared contracts. Parallelize after defining those contracts; each source file has one active owner.
-
-| Agent | Phase 1 ownership | Phase 2 ownership |
-|---|---|---|
-| **A — integration lead** | Backend audit, toolchain pinning, NED/build/run configuration, manifest contract, integration and phase-exit review. | Protocol schema, bridge scheduler integration, launch/cleanup, compatibility review, phase-exit review. |
-| **B — CAN engine** | Bit serialization, wired bus resolution, arbitration, controller/ACK/error/confinement implementation. | Preserve engine behavior under step boundaries; integrate external input latches and event export. |
-| **C — applications and observer** | Synthetic ECU applications, actuator sink, passive timing observer. | CARLA coordinator/driver policy, codec reuse, actuator freshness and fallback behavior. |
-| **D — validation and analysis** | Independent reference vectors/rule tables, scenario assertions, trace comparison, result analysis and performance measurements. | Sensor collection/units, fake-peer and replay checks, paired driving scenarios and trajectory/causality reports. |
-
-**Execution order:**
-
-1. A and B review the custom backend. Meanwhile C specifies passive-observation fixtures and D prepares independent expected traces; using the custom backend.
-2. Freeze frame, controller-state, manifest, and event interfaces. B develops P1.3, C develops P1.2/P1.4 against those interfaces, D builds checks, and A assembles the runnable network.
-3. Integrate continuously, then complete P1.5. All agents review failures; phase 1 is a complete deliverable before any CARLA dependency is introduced.
-4. Freeze protocol v1 and window-boundary semantics. A/B implement scheduler/engine integration; C implements the coordinator and actuator policy; D implements sensor collection and synthetic peer checks.
-5. Pass standalone-versus-stepped replay checks, then integrate CARLA, run paired scenarios, and complete P2.6.
-
-Use one integration branch and separate agent branches/worktrees if implementation begins. Merge a coherent dependency layer before consumers depend on it. Do not let two agents concurrently change common protocol schemas or controller state definitions.
-
-## Effort, risks, and completion checklist
-
-Provisional effort for four available agents: roughly **2–4 calendar weeks for phase 1** if a custom bit/controller backend is needed, and **1–2 additional weeks for phase 2** after its gate passes. These are planning ranges, not commitments; protocol exceptions and reference validation determine the actual schedule. A verified reusable backend could shorten phase 1 substantially.
-
-| Risk | Planned response |
-|---|---|
-| Simplified error rules create misleading state results | Independent rule-table tests and short reviewed prerecorded traces; do not claim attack feasibility from controller-state fixtures. |
-| Observer output is mistaken for a bus action | Keep its interface read-only and verify observer-on/off protocol trace equivalence. |
-| Fine-grained events make long runs slow | Benchmark first, bound durations, narrow bit tracing, and optimize only after trace equivalence checks. |
-| CARLA or raw vcan traffic bypasses the network | Single tick/control authority and a separate launcher with an isolated authoritative path. |
-| Macro-step timing changes the claimed consequence | Preserve exact network timestamps; document partitioned coupling and compare smaller macro steps. |
-| Configuration drifts between languages | Generated manifest, shared fixtures/schema, startup hashes, and standalone/stepped replay comparison. |
-
-- [x] Phase 1 builds and runs without CARLA, ZMQ, or vcan.
-- [x] The selected CAN model has a documented supported subset; controller confinement was checked with fixtures on the source branch.
-- [x] Arbitration, no-ACK error detection, and retries are evidenced in simulator traces; state transitions and bus-off blocking are evidenced in controller-level fixture traces.
-- [x] The passive observer matches reference timing/position traces and cannot modify bus state.
-- [ ] Phase 2 preserves those network semantics across step boundaries.
-- [ ] Only delivered commands and explicit freshness policy determine CARLA actuation.
-- [ ] Healthy and missing-input runs have reproducible configuration and synchronized evidence.
-- [ ] Existing dependency repositories and their local edits remain untouched.
+Generated runs normally stay in ignored `results/`; selected supplied live
+archives are tracked evidence. Do not treat all generated results as source or
+infer that every result directory has been committed. External dependency
+repositories and unrelated working-tree content are outside this work.

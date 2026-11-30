@@ -87,6 +87,15 @@ Handled failures also produce a report. Share these files:
   and vehicle motion sample, plus normal coordinator progress lines.
 - `native.log`, and `error.log` if present: native output and runner exception.
 
-The output belongs in ignored `results/`. No live CARLA run has been performed
-for this new scenario in the development environment. The runner is checked
-with the native engine and a deterministic world, separately from live physics.
+Generated output normally belongs in ignored `results/`. Selected supplied
+archives in `results/live-carla-complete/` and `results/live-carla-rendered/`
+are tracked evidence. Both 800-tick runs pass the runner's functional and
+performance assertions; the [reviewed evidence and limits](digital-inputs-and-timing.md#supplied-complete-live-runs--reviewed-2026-11-29)
+record RTF 15.28 without rendering and 4.17 with rendering.
+
+The current braking assertion only checks final speed. In the supplied runs
+the vehicle was already nearly stopped before that phase, so a meaningful
+pre-braking speed and obstruction/collision context are still needed to validate
+braking-induced stopping. The 16-second default workload is not a sustained or
+high-utilization benchmark. Native and deterministic-world checks remain
+separate evidence from these supplied live runs.

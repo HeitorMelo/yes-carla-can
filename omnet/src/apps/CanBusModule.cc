@@ -13,6 +13,7 @@ Define_Module(CanBusModule);
 
 void CanBusModule::beginBit() {
     digital.expire(simTime().inUnit(SIMTIME_NS));
+    applyControllerResets();
     if (busy && !busReserved()) {
         finishAttempt();
         return;
@@ -140,6 +141,8 @@ void CanBusModule::handleMessage(cMessage* message) {
             delete drive;
         } else if (message->arrivedOn("sampleFaultIn")) {
             handleSampleOverride(check_and_cast<CanEvent*>(message));
+        } else if (message->arrivedOn("controllerIn")) {
+            handleControllerRequest(check_and_cast<CanEvent*>(message));
         }
         return;
     }

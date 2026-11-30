@@ -31,8 +31,19 @@ bool CanNode::reservesBus() const {
 }
 
 bool CanNode::canAcknowledge() const {
-    return activity_ == NodeActivity::Receiving && controller_.mayAcknowledge() &&
-           receiver_.ackEligible();
+    return policy_.acknowledge && activity_ == NodeActivity::Receiving &&
+           controller_.mayAcknowledge() && receiver_.ackEligible();
+}
+
+bool CanNode::resetBusOff() {
+    if (policy_.busOffReset != BusOffReset::Manual ||
+        controller_.state() != ControllerState::BusOff)
+        return false;
+
+    const auto policy = policy_;
+    *this = CanNode();
+    policy_ = policy;
+    return true;
 }
 
 bool CanNode::canOverrideSample() const {

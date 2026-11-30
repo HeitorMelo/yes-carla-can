@@ -124,3 +124,9 @@ and `phase1_bridge.py` preserve DBC deadlines and apply controls only after CARL
 reaches the corresponding tick boundary. See
 [`digital-inputs-and-timing.md`](../../docs/digital-inputs-and-timing.md) for the
 five-point audit, wire grammar and validation limits.
+
+`CanBusPolicies` parses per-node retry/ACK/reset settings and admits explicit
+native reset requests only on a quiescent bus. Python separately validates
+accepted frames against the application DBC before updating controls/freshness;
+rejected frames retain their CAN acceptance. See
+[the policy and application contract](../../docs/controller-policies-and-application-boundary.md).

@@ -50,3 +50,22 @@ def test_source_gap_keeps_other_messages_and_consumes_deadlines(live_module):
     assert calls == [10_000_000_000]
     assert submitted == [frames[0], brake, frames[-1]]
     assert set(bridge.sent) == {f.uid for f in submitted}
+
+
+def test_live_harness_records_application_rejection_without_decode_crash(live_module, capsys):
+    import cantools
+    from can_cosim import Delivery, FrameRelease
+
+    bridge = live_module.LiveCheck.__new__(live_module.LiveCheck)
+    bridge.db = cantools.database.load_file(str(live_module.ROOT / "data/carla_multi_ecu.dbc"))
+    bridge.sent = {"unknown-id": FrameRelease(0, "Powertrain_ECU", 0x123, b"\x55", "unknown-id")}
+    bridge.received = set()
+    bridge.failures = []
+    bridge.failure_count = 0
+    bridge.message_counts = {}
+    frame = Delivery(
+        100002, 0, 0x123, b"\x55", "Powertrain_ECU", "ActuatorGateway", "unknown-id", 1
+    )
+    assert bridge.receive_delivery(frame, 20_000_000) is False
+    assert bridge.failure_count == 1 and bridge.message_counts == {}
+    assert '"reason": "unknown_can_id"' in capsys.readouterr().out

@@ -45,6 +45,10 @@ def outcomes(rows):
         "ack_counter_context",
         "recovery_transition",
         "overload_started",
+        "tx_failed",
+        "controller_reset_requested",
+        "controller_reset_rejected",
+        "controller_reset",
     }
     ignored = {"run", "run_number", "seed", "queue_depth"}
     return Counter(
@@ -87,6 +91,8 @@ class Checks:
                     "sampleSpecs",
                     "digitalSpecs",
                     "digitalBits",
+                    "controllerPolicies",
+                    "resetSpecs",
                 )
             ):
                 value = json.dumps(value)
@@ -126,6 +132,7 @@ class Checks:
         self.check_active_receiver()
         self.check_bus_off()
         self.check_admission(healthy)
+        self.check_controller_policies(healthy)
         self.check_recovery_and_completion()
         self.check_digital_observation()
         self.check_original()
@@ -456,6 +463,183 @@ class Checks:
             "bus-off-sample-rejected",
             {"**.fixture.enabled": "true", "**.bus.initialCounters": "Chassis_ECU,256,0"},
             "sample_override requires",
+        )
+
+    def check_controller_policies(self, healthy):
+        explicit = self.run(
+            "explicit-default-policies",
+            {
+                "**.bus.controllerPolicies": ";".join(
+                    f"{node},retry,ack,disabled" for node in NODES
+                ),
+            },
+        )
+        require(outcomes(explicit) == outcomes(healthy), "explicit defaults changed outcomes")
+
+        once = self.run(
+            "one-shot-error",
+            {
+                "**.fixture.enabled": "true",
+                "**.fixture.ecu": '"Powertrain_ECU"',
+                "**.bus.controllerPolicies": "Powertrain_ECU,one_shot,ack,disabled",
+            },
+        )
+        failed = events(once, "tx_failed")
+        require(
+            len(failed) == 1 and failed[0]["reason"] == "one_shot_error",
+            "one-shot errors require an explicit terminal outcome",
+        )
+        require(
+            not events(once, "retry_scheduled") and len(events(once, "tx_success")) == 2,
+            "one-shot drops the failed request but preserves later application traffic",
+        )
+        require(
+            failed[0]["tec_after"] == 8 and events(once, "node_recovered"),
+            "one-shot retains normal confinement and recovery",
+        )
+
+        arbitration = self.run(
+            "one-shot-arbitration",
+            {
+                "**.other.frameSpecs": "0x100,0,0,1,aa",
+                "**.bus.controllerPolicies": "Powertrain_ECU,one_shot,ack,disabled",
+            },
+        )
+        lost = events(arbitration, "tx_failed")[0]
+        require(
+            lost["reason"] == "one_shot_arbitration_lost" and lost["tec_after"] == 0,
+            "one-shot arbitration loss drops the request without a counter penalty",
+        )
+        require(
+            lost["frame_uid"] not in {r["frame_uid"] for r in events(arbitration, "tx_success")},
+            "one-shot arbitration loser was retried",
+        )
+
+        def ack_policies(gateway):
+            return ";".join(
+                f"{node},{'one_shot' if node == NODES[0] else 'retry'},"
+                f"{'ack' if node == 'ActuatorGateway' and gateway else 'no_ack'},disabled"
+                for node in NODES
+            )
+
+        settings = {"**.bus.initialCounters": "Powertrain_ECU,128,0"}
+        no_ack = self.run(
+            "per-node-no-ack",
+            {
+                **settings,
+                "**.bus.controllerPolicies": ack_policies(False),
+            },
+        )
+        require(
+            len(events(no_ack, "ack_error")) == 3 and len(events(no_ack, "rx_accept")) == 12,
+            "ACK suppression must not disable valid reception",
+        )
+        require(
+            not events(no_ack, "tx_success") and not events(no_ack, "retry_scheduled"),
+            "one-shot missing ACK cannot succeed or retry",
+        )
+        only_gateway = self.run(
+            "gateway-only-ack",
+            {
+                **settings,
+                "**.bus.controllerPolicies": ack_policies(True),
+            },
+        )
+        require(
+            len(events(only_gateway, "tx_success")) == 3 and not events(only_gateway, "ack_error"),
+            "one ACK-enabled receiver is sufficient",
+        )
+        global_off = self.run(
+            "global-ack-disable",
+            {
+                **settings,
+                "**.bus.controllerPolicies": ack_policies(True),
+                "**.bus.ackEnabled": "false",
+            },
+        )
+        require(
+            len(events(global_off, "ack_error")) == 3, "global ACK disable remains authoritative"
+        )
+
+        for name, policy in (
+            ("duplicate", "Powertrain_ECU,retry,ack,manual;Powertrain_ECU,retry,ack,manual"),
+            ("unknown", "Unknown,retry,ack,manual"),
+            ("invalid", "Powertrain_ECU,maybe,ack,manual"),
+        ):
+            self.run(
+                f"bad-policy-{name}",
+                {"**.bus.controllerPolicies": policy},
+                "controllerPolicies requires",
+            )
+
+        reset = {
+            "**.bus.initialCounters": "Powertrain_ECU,256,0",
+            "**.fixture.resetSpecs": "500001,Powertrain_ECU",
+        }
+        disabled = self.run("reset-disabled", reset)
+        require(
+            len(events(disabled, "controller_reset_rejected")) == 1
+            and not events(disabled, "tx_success"),
+            "default policy must retain bus-off",
+        )
+        healthy_reset = self.run(
+            "reset-healthy-rejected",
+            {
+                "**.fixture.resetSpecs": "500001,Powertrain_ECU",
+                "**.bus.controllerPolicies": "Powertrain_ECU,retry,ack,manual",
+            },
+        )
+        require(
+            events(healthy_reset, "controller_reset_rejected")[0]["reason"] == "not_bus_off"
+            and len(events(healthy_reset, "tx_success")) == 3,
+            "manual reset cannot change a healthy controller",
+        )
+        manual = self.run(
+            "manual-reset",
+            {
+                **reset,
+                "**.bus.controllerPolicies": "Powertrain_ECU,retry,ack,manual",
+            },
+        )
+        restored = events(manual, "controller_reset")[0]
+        require(
+            restored["tec_before"] == 256
+            and restored["tec_after"] == 0
+            and restored["time_ns"] == 500001,
+            "idle manual reset clears counters exactly once",
+        )
+        require(
+            len(events(manual, "tx_success")) == 2
+            and all(r["time_ns"] >= 1000000 for r in events(manual, "tx_attempt")),
+            "reset must allow new traffic without resurrecting blocked requests",
+        )
+
+        deferred = self.run(
+            "reset-waits-for-idle",
+            {
+                **reset,
+                "**.fixture.resetSpecs": "450001,Powertrain_ECU;460001,Powertrain_ECU",
+                "**.other.frameSpecs": "0x100,0,400000,8,0000000000000000",
+                "**.bus.controllerPolicies": "Powertrain_ECU,retry,ack,manual",
+            },
+        )
+        require(
+            len(events(deferred, "controller_reset")) == 1
+            and len(events(deferred, "controller_reset_rejected")) == 1,
+            "a duplicate pending reset must not reinitialize twice",
+        )
+        finished = events(deferred, "frame_wire", "Chassis_ECU")[0]["time_ns"]
+        require(
+            events(deferred, "controller_reset")[0]["time_ns"] >= finished,
+            "reset must wait until the existing frame has finished",
+        )
+        require(
+            not [
+                r
+                for r in events(deferred, "rx_accept", "Powertrain_ECU")
+                if r["time_ns"] < finished
+            ],
+            "reset node joined an in-progress frame",
         )
 
     def check_recovery_and_completion(self):

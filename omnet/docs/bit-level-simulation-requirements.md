@@ -16,29 +16,33 @@ The selected whole-bit behavior and policies are defined in the
 The joint implementation plan for Stages 1 and 2 is in
 [the node and bus plan](stages-1-2-node-bus-plan.md).
 
-## Current starting point
+## Current implementation — reconciled 2026-11-29
 
 - `CanCodec` serializes frames, including CRC and stuffing; `CanBus` resolves
   simultaneous dominant and recessive drives at an ideal sample point.
-- `CanBusModule` owns per-ECU controller and receiver objects, schedules bit
-  events, handles arbitration, and connects several error, retry, and counter
-  paths. `CanController` implements state and counter rules.
+- Each `CanNode` owns transmit progress, reception, counters and recovery.
+  `CanBusModule` schedules one shared sample loop, queue admission and commits.
 - The active standalone topology has synthetic ECUs and a passive observer.
-  The CARLA prototype uses the same bus engine through a separate bridge.
-- Stages 1–2 now support per-node recovery, passive receiver-local errors,
-  a passive-transmitter failure with receiver responses, and ordinary flag
-  superposition. The frozen contract lists the bounded supported sequences.
-  Broader error interactions and differing concurrent same-ID frames remain
-  explicitly unsupported.
-- Receiver and transmitter completion cannot yet be assumed to occur at
-  distinct protocol-defined EOF positions: the current receiver completes
-  after all seven EOF bits. Validate the applicable rule and correct the model.
-- The passive observer receives selected frame samples, not a continuous
-  record of every bus state. The fixed-duration synchronized sampling model
-  cannot represent arbitrary sub-bit pulses or independent node bit timing.
-- Earlier controller fixtures and standalone runs are historical evidence;
-  they do not demonstrate end-to-end bus-off or validate the CARLA bridge.
-  See [Phase 1 progress](phase1-progress.md).
+  CARLA uses the same engine through STEP2 and exact scheduled releases.
+- Recovery includes local active/passive continuation, delimiter restarts,
+  extended dominance, overload and independent concurrent same-ID streams.
+  The contract defines the selected subset, not full protocol conformance.
+- Receivers accept at EOF bit 6; transmitters finish at bit 7. An accepted copy
+  survives later transmitter failure and can be followed by an accepted retry.
+- The passive observer covers every scheduled sample and explicit quiescent
+  idle spans. Optional traces distinguish each node's local observation.
+- Native bounded whole-bit inputs exist, but the live topology/transport does
+  not expose those inputs or a controller-state response API to Python.
+- Supplied 800-tick live runs cover delivery, freshness expiry/resumption,
+  motion and default-workload performance, with and without rendering. Their
+  scope and braking limitation are in the [evidence record](digital-inputs-and-timing.md#supplied-complete-live-runs--reviewed-2026-11-29).
+- [Earlier source-branch results](phase1-progress.md) are historical. Seeded
+  bus-off/threshold checks do not demonstrate a full escalation from zero.
+
+The [integration plan](../../integration/OMNET_CARLA_IMPLEMENTATION_PLAN.md)
+is the current status index and follow-up backlog. Required capabilities below
+describe acceptance criteria; the stage table distinguishes implementation
+from the evidence available for it.
 
 ## Required capabilities
 
@@ -86,7 +90,9 @@ The joint implementation plan for Stages 1 and 2 is in
    repeated missing ACK alone must not be assumed to cause bus-off.
 5. Enforce error-active, error-passive, and bus-off participation rules at all
    relevant paths, including queued and new transmissions, ACK, and signaling.
-   Declare the bus-off recovery and retransmission policies in configuration.
+   Document per-node retry/one-shot, ACK/no-ACK and disabled/manual reset
+   policies. Automatic timed bus-off recovery is not implemented; explicit manual
+   reinitialization is a separate operation on a quiescent bus.
 
 ### 4. Observation and results
 
@@ -104,8 +110,8 @@ The joint implementation plan for Stages 1 and 2 is in
 1. Preserve network state, per-node outcomes, and in-flight frames across step
    boundaries. Deliver only frames accepted by the configured endpoint.
 2. Return exact simulated delivery timestamps and document step-boundary event
-   ordering. Current coordinator-window timestamps and periodic-release
-   rounding are prototype limitations, not the intended final timing contract.
+   ordering. STEP2 and integer DBC deadlines implement this; timestamp rounding
+   to harvest windows is a superseded prototype limitation.
 3. Define the actuator's freshness and fallback policy separately from CAN
    controller state. Measure end-to-end performance with representative traffic
    before making real-time claims.
@@ -119,13 +125,13 @@ The joint implementation plan for Stages 1 and 2 is in
 | 3 — selected profile implemented | Local recovery restarts, overload, extended dominance, confinement context and concurrent streams. | Focused traces establish counter updates, retry identity, recovery bus-off and independent node outcomes; see the current whole-bit contract. |
 | 4 — selected profile complete | Receiver acceptance at EOF bit 6 and transmitter success at bit 7. | Healthy timing and late-EOF cases preserve accepted deliveries across a failed transmit attempt and retry. |
 | 5 — selected profile complete | Bounded whole-bit inputs, per-node observations and passive coverage of samples plus explicit idle spans. | Raw input, independent arbitration, observer-on/off and recovery timeline checks; standalone/coarse/fine observation equality. |
-| 6 — implemented; live timing smoke check passed | Exact release/acceptance transport, integer freshness and causal tick-boundary application. | Native standalone/stepped equality and all 17 DBC producers through the deterministic production pipeline; supplied live CARLA log covers 500 ticks. Dynamic response, fallback transitions and performance remain unverified. |
+| 6 — implemented and live checked for the default workload | Exact release/acceptance transport, integer freshness and causal tick-boundary application. | Native standalone/stepped equality, all 17 messages, and two supplied 800-tick CARLA runs. Freshness expiry/resumption and motion checks pass; measured RTF is 15.28 without rendering and 4.17 with rendering. Braking causality and sustained/high-utilization performance remain unverified. |
 
 Stage 1–2 evidence and its reproduction command are in the
 [completion record](stages-1-2-node-bus-plan.md). Acceptance evidence for
 Stages 3–5 is recorded in the checker and the [five-point audit](digital-inputs-and-timing.md).
 Stage 6 implementation is checked with a deterministic world and real native
-transport. The supplied live CARLA log also passes the timing smoke check;
-dynamic response, fallback transitions and performance remain unverified.
+transport. The supplied complete live runs extend that evidence to the default
+vehicle workload; they do not establish every broader integration requirement.
 The current assumptions and remaining admission/physical limitations are
 explicit in [the contract](whole-bit-can-contract.md).

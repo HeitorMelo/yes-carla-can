@@ -54,9 +54,12 @@ void CanBusModule::beginNodeError(const std::string& ecu, ErrorKind kind, bool t
     writeTrace("node_flag_started", activeFlag ? "active" : "passive", index, "ErrorFlag",
                ctl.tec(), ctl.rec(), &node.recoveryFrame);
 
-    if (transmitter) {
+    if (transmitter && node.can.policy().automaticRetry) {
         requeueHead(node.recoveryFrame);
         writeTrace("retry_scheduled", reason, index, field, ctl.tec(), ctl.rec(),
+                   &node.recoveryFrame);
+    } else if (transmitter) {
+        writeTrace("tx_failed", "one_shot_error", index, field, ctl.tec(), ctl.rec(),
                    &node.recoveryFrame);
     }
 }
@@ -151,7 +154,11 @@ void CanBusModule::commitArbitration(const NodeSamples& samples) {
                    format::fieldName(sample.transmitField), ctl.tec(), ctl.rec(), &*it);
         changed = true;
         nodes.at(it->ecu).can.loseArbitration();
-        requeueHead(*it);
+        if (nodes.at(it->ecu).can.policy().automaticRetry)
+            requeueHead(*it);
+        else
+            writeTrace("tx_failed", "one_shot_arbitration_lost", -1, "Arbitration", ctl.tec(),
+                       ctl.rec(), &*it);
         it = contenders.erase(it);
     }
 

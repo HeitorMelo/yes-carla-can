@@ -73,6 +73,7 @@ void CanBusModule::beginAttempt() {
     event->setSchedulingPriority(0);
     if (busy)
         return;
+    applyControllerResets();
     if (busReserved()) {
         scheduleSample();
         return;
