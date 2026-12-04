@@ -225,9 +225,5 @@
   },
   "timeout_policy": {
     "ActuatorGateway": "hold_last"
-  },
-  "attack": {
-    "enabled": false,
-    "profile": "bit_driver_demo"
   }
 }

@@ -82,7 +82,7 @@ class ReleaseSchedule:
             ecu = self.producers[message.frame_id]
             while timer.next_ns is not None and timer.next_ns <= target_ns:
                 if len(releases) >= MAX_FRAMES:
-                    raise ValueError("too many releases in one step; reduce the step duration")
+                    raise ValueError("too many releases in one window; reduce the window duration")
                 uid = f"{ecu}:{message.frame_id}:{timer.next_ns}"
                 releases.append(FrameRelease(timer.next_ns, ecu, message.frame_id, payload, uid))
                 timer.next_ns = timer.next_ns + timer.period_ns if timer.period_ns else None
@@ -94,13 +94,13 @@ def valid_token(value):
     return re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", value) is not None
 
 
-def step_request(now_ns, target_ns, frames):
+def window_request(now_ns, target_ns, frames):
     if not (
         isinstance(now_ns, int)
         and isinstance(target_ns, int)
         and 0 <= now_ns < target_ns <= 2**63 - 1
     ):
-        raise ValueError("step target must advance the integer simulation clock")
+        raise ValueError("window target must advance the integer simulation clock")
     if len(frames) > MAX_FRAMES:
         raise ValueError("too many frame releases")
     for frame in frames:
@@ -115,11 +115,11 @@ def step_request(now_ns, target_ns, frames):
             raise ValueError("frame release or fields are outside their bounds")
     request = "\n".join([f"STEP2 {target_ns}", *(frame.line() for frame in frames)])
     if len(request.encode()) > MAX_REQUEST_BYTES:
-        raise ValueError("step request exceeds transport limit; reduce the step duration")
+        raise ValueError("window request exceeds transport limit; reduce the window duration")
     return request
 
 
-def step_response(response, now_ns, target_ns):
+def window_response(response, now_ns, target_ns):
     lines = response.splitlines()
     if not lines or lines[0] != f"OK2 {target_ns}":
         raise ValueError("response does not match the requested simulation boundary")
@@ -230,7 +230,7 @@ class NodeObservation:
 
 
 @dataclass(frozen=True)
-class NodeStepResult:
+class NodeWindowResult:
     target_ns: int
     node_name: str
     bit_ns: int
@@ -240,24 +240,24 @@ class NodeStepResult:
     dropped_observations: int
 
 
-def node_step_request(now_ns, target_ns, frames, commands):
-    request = step_request(now_ns, target_ns, frames).replace("STEP2 ", "STEP3 ", 1)
+def node_window_request(now_ns, target_ns, frames, commands):
+    request = window_request(now_ns, target_ns, frames).replace("STEP2 ", "STEP3 ", 1)
     if len(commands) > MAX_NODE_COMMANDS or len({c.uid for c in commands}) != len(commands):
         raise ValueError("duplicate or excessive node commands")
     lines = []
     for command in commands:
         line = command.line()
         if not now_ns <= command.time_ns <= target_ns:
-            raise ValueError("node command is outside the step window")
+            raise ValueError("node command is outside the simulation window")
         lines.append(line)
     if lines:
         request += "\n" + "\n".join(lines)
     if len(request.encode()) > MAX_REQUEST_BYTES:
-        raise ValueError("step request exceeds transport limit")
+        raise ValueError("window request exceeds transport limit")
     return request
 
 
-def node_step_response(response, now_ns, target_ns, expected_commands=()):
+def node_window_response(response, now_ns, target_ns, expected_commands=()):
     lines = response.splitlines()
     if lines and lines[0].startswith("ERR3 "):
         raise ValueError(f"native node request rejected: {lines[0]}")
@@ -355,5 +355,5 @@ def node_step_response(response, now_ns, target_ns, expected_commands=()):
     for records in (results, observations):
         if any(a.time_ns > b.time_ns for a, b in zip(records, records[1:])):
             raise ValueError("node records are not in simulation-time order")
-    decoded = step_response("\n".join([f"OK2 {target_ns}", *deliveries]), now_ns, target_ns)
-    return NodeStepResult(target_ns, node_name, bit_ns, decoded, results, observations, dropped)
+    decoded = window_response("\n".join([f"OK2 {target_ns}", *deliveries]), now_ns, target_ns)
+    return NodeWindowResult(target_ns, node_name, bit_ns, decoded, results, observations, dropped)

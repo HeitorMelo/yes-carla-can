@@ -19,7 +19,7 @@ struct ScheduledFrame {
     CanFrame frame;
 };
 
-struct StepRequest {
+struct WindowRequest {
     bool precise = false;
     bool external = false;
     std::int64_t targetNs = 0;
@@ -27,17 +27,17 @@ struct StepRequest {
     std::vector<NodeCommand> commands;
 };
 
-// STEP is retained for old clients. STEP2 specifies exact releases and returns
-// acceptance timestamps, endpoint, source provenance, UID and attempt.
-inline StepRequest parseStep(const std::string& text, std::int64_t nowNs) {
-    StepRequest result;
+// Parse frame releases and optional external-node commands for one window.
+// The supported protocol variants use the STEP, STEP2 and STEP3 wire tokens.
+inline WindowRequest parseWindow(const std::string& text, std::int64_t nowNs) {
+    WindowRequest result;
     std::istringstream input(text);
     std::string line, command, extra;
     std::getline(input, line);
     std::istringstream header(line);
     if (!(header >> command >> result.targetNs) || (header >> extra) ||
         (command != "STEP" && command != "STEP2" && command != "STEP3") || result.targetNs <= nowNs)
-        throw std::invalid_argument("invalid step header");
+        throw std::invalid_argument("invalid window header");
     result.precise = command != "STEP";
     result.external = command == "STEP3";
     std::set<std::string> commandIds;

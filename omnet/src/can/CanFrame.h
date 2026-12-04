@@ -6,7 +6,7 @@
 
 namespace canlab {
 
-// Phase 1 supports Classical CAN standard-identifier data frames only.
+// Classical CAN standard-identifier data frame.
 struct CanFrame {
     std::uint16_t id = 0;
     bool extended = false;

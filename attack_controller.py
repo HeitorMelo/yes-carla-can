@@ -10,12 +10,12 @@ import heapq
 import importlib
 import threading
 
-from can_cosim import MAX_NODE_COMMANDS, NodeCommand, NodeStepResult
+from can_cosim import MAX_NODE_COMMANDS, NodeCommand, NodeWindowResult
 
 
 class AttackController:
     def __init__(self):
-        self.last_result: NodeStepResult | None = None
+        self.last_result: NodeWindowResult | None = None
         self._pending = []
         self._pending_uids = set()
         self._committed_until = 0
@@ -71,19 +71,19 @@ class AttackController:
             if any(item[0] < now_ns for item in due):
                 raise ValueError("queued command missed its simulation deadline")
             if len(due) > MAX_NODE_COMMANDS:
-                raise ValueError("too many commands in one window; reduce the step size")
+                raise ValueError("too many commands in one window; reduce the window duration")
             commands = [heapq.heappop(self._pending)[2] for _ in due]
             self._pending_uids.difference_update(command.uid for command in commands)
             self._committed_until = target_ns
             return commands
 
-    def receive_result(self, result: NodeStepResult):
+    def receive_result(self, result: NodeWindowResult):
         with self._lock:
             self.last_result = result
             self._committed_until = max(self._committed_until, result.target_ns)
         self.on_result(result)
 
-    def on_result(self, result: NodeStepResult):
+    def on_result(self, result: NodeWindowResult):
         """Extension hook for observations/results from the completed window."""
 
 

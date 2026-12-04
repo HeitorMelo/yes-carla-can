@@ -14,8 +14,7 @@ using namespace omnetpp;
 
 namespace canlab {
 
-// Authoritative lockstep barrier. STEP/STEP2 retain the frame/delivery path;
-// opt-in STEP3 adds timed node inputs and bounded observation results.
+// Lockstep barrier: parse window requests and return deliveries and observations.
 class CosimBridge : public cSimpleModule {
 private:
     void* context = nullptr;
@@ -28,7 +27,7 @@ private:
     ExternalCanNode* externalNode = nullptr;
 
     void reply(const std::string& response);
-    void receiveStep();
+    void receiveWindow();
     void submitFrame(const ScheduledFrame& frame);
     void submitNodeCommand(const NodeCommand& command);
     void recordDelivery(CanEvent* event);
@@ -71,8 +70,8 @@ void CosimBridge::submitNodeCommand(const NodeCommand& command) {
     sendDelayed(event, SimTime(command.timeNs, SIMTIME_NS) - simTime(), "externalCommand");
 }
 
-void CosimBridge::receiveStep() {
-    // Malformed STEP3 batches can be corrected while the simulator stays paused.
+void CosimBridge::receiveWindow() {
+    // Invalid external-node requests can be corrected while the simulator stays paused.
     for (;;) {
         char buffer[65536];
         const int length = zmq_recv(socket, buffer, sizeof(buffer), 0);
@@ -89,9 +88,9 @@ void CosimBridge::receiveStep() {
             return;
         }
 
-        StepRequest request;
+        WindowRequest request;
         try {
-            request = parseStep(std::string(buffer, length), simTime().inUnit(SIMTIME_NS));
+            request = parseWindow(std::string(buffer, length), simTime().inUnit(SIMTIME_NS));
         } catch (const std::invalid_argument& error) {
             std::istringstream header(line);
             std::string verb;
@@ -101,7 +100,7 @@ void CosimBridge::receiveStep() {
                       " invalid_request\n");
                 continue;
             }
-            throw cRuntimeError("Invalid step: %s", error.what());
+            throw cRuntimeError("Invalid window request: %s", error.what());
         }
         if (request.external && !externalNode) {
             reply("ERR3 " + std::to_string(simTime().inUnit(SIMTIME_NS)) +
@@ -149,7 +148,7 @@ void CosimBridge::initialize() {
     if (zmq_bind(socket, par("endpoint").stringValue()))
         throw cRuntimeError("Cannot bind ZMQ endpoint");
 
-    barrier = new cMessage("step");
+    barrier = new cMessage("windowBarrier");
     barrier->setSchedulingPriority(SHRT_MAX);
     scheduleAt(SIMTIME_ZERO, barrier);
 }
@@ -170,7 +169,7 @@ void CosimBridge::handleMessage(cMessage* message) {
         deliveries.clear();
     }
 
-    receiveStep();
+    receiveWindow();
 }
 
 void CosimBridge::finish() {

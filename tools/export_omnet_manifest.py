@@ -85,7 +85,6 @@ def parse_dbc(path: Path) -> dict:
         "messages": messages,
         "receiver_filters": {"ActuatorGateway": "all_standard_data_frames"},
         "timeout_policy": {"ActuatorGateway": "hold_last"},
-        "attack": {"enabled": False, "profile": "bit_driver_demo"},
     }
 
 
