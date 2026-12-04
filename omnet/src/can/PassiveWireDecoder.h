@@ -48,8 +48,24 @@ public:
         return sampleProtected(value);
     }
 
+    bool valid() const { return started_ && !invalid_; }
     bool hasIdentifier() const { return logicalCount_ >= 12 && !invalid_; }
     std::uint16_t identifier() const { return id_; }
+
+    bool nextBitIsCrcDelimiter() const {
+        return started_ && !invalid_ && !bitRun_.stuffDue() && logicalCount_ == protectedLength_ &&
+               trailingCount_ == 0;
+    }
+
+    bool nextBitIsAckDelimiter() const {
+        return started_ && !invalid_ && logicalCount_ == protectedLength_ && trailingCount_ == 2;
+    }
+
+    bool nextBitIsDataBit(unsigned logicalIndex) const {
+        return started_ && !invalid_ && !bitRun_.stuffDue() && logicalCount_ >= headerBits &&
+               logicalIndex >= headerBits && logicalIndex < headerBits + dlc_ * 8 &&
+               logicalCount_ == logicalIndex;
+    }
 
 private:
     static constexpr unsigned headerBits = 19;
